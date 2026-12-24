@@ -14,14 +14,15 @@
 
     <application
         android:allowBackup="false"
-        android:banner="@drawable/banner"
-        android:icon="@drawable/icon"
+        android:banner="@mipmap/banner"
+        android:icon="@mipmap/icon"
         android:label="StreamCast"
         android:usesCleartextTraffic="true"
         android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen">
 
         <activity
             android:name=".MainActivity"
+            android:banner="@mipmap/banner"
             android:configChanges="keyboardHidden|orientation|screenSize"
             android:exported="true"
             android:launchMode="singleTask"

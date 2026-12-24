@@ -15,10 +15,12 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import androidx.media3.common.C;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
+import androidx.media3.common.Timeline;
 import androidx.media3.exoplayer.DefaultLoadControl;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.ui.PlayerView;
@@ -41,6 +43,7 @@ import java.util.Locale;
  * (see CastServer) and plays it fullscreen, video only.
  *
  * Remote:
+ *   LEFT / RIGHT seek -/+10s (hold to accelerate: 30s, then 60s steps)
  *   UP / DOWN    switch quality (when a quality map was provided)
  *   CENTER       pause / resume
  *   MENU / INFO  toggle info overlay
@@ -183,7 +186,9 @@ public class MainActivity extends Activity implements CastServer.Handler {
                 sb.append(" / ").append(player.getVideoFormat().bitrate / 1000).append(" kbps");
             }
         }
-        if (!qualityUrls.isEmpty()) sb.append("\n▲▼ 画質切替　● 一時停止/再開　戻る 停止");
+        sb.append("\n◀▶ シーク（長押しで加速）　早送りキー/▶長押し LIVEに戻る");
+        if (!qualityUrls.isEmpty()) sb.append("\n▲▼ 画質切替");
+        sb.append("　● 一時停止/再開　戻る 停止");
         return sb.toString();
     }
 
@@ -327,11 +332,89 @@ public class MainActivity extends Activity implements CastServer.Handler {
         showOverlay("画質: " + qualityLabel(currentQuality), false);
     }
 
+    private Timeline.Window currentWindow() {
+        Timeline timeline = player.getCurrentTimeline();
+        if (timeline.isEmpty()) return null;
+        return timeline.getWindow(player.getCurrentMediaItemIndex(), new Timeline.Window());
+    }
+
+    /** True when the seekable window is too small to bother (typical live). */
+    private boolean seekNotPossible(Timeline.Window window) {
+        return window == null || !window.isSeekable
+                || (window.getDurationMs() != C.TIME_UNSET && window.getDurationMs() < 30000);
+    }
+
+    /**
+     * Seek by a step that grows while the key is held (repeatCount from
+     * onKeyDown): first press 10s, held repeats 30s, longer holds 60s.
+     * VOD shows position/total; DVR live shows lag behind the live edge.
+     * Holding RIGHT long in live jumps back to the live edge.
+     */
+    private void seekBy(int direction, int repeatCount) {
+        if (player == null) return;
+        boolean live = player.isCurrentMediaItemLive();
+        if (live && direction > 0 && repeatCount >= 12) {
+            returnToLive();
+            return;
+        }
+        Timeline.Window window = currentWindow();
+        if (seekNotPossible(window)) {
+            showOverlay("この配信はシークできません", false);
+            return;
+        }
+        long stepSec = repeatCount == 0 ? 10 : (repeatCount < 5 ? 30 : 60);
+        long duration = player.getDuration();
+        long target = player.getCurrentPosition() + direction * stepSec * 1000L;
+        if (target < 0) target = 0;
+        if (duration != C.TIME_UNSET && target > duration) target = duration;
+        player.seekTo(target);
+        String arrow = direction < 0 ? "◀◀" : "▶▶";
+        String pos;
+        if (live) {
+            long lag = duration == C.TIME_UNSET ? 0 : Math.max(0, duration - target);
+            pos = lag < 5000 ? "LIVE" : "LIVE -" + formatTime(lag);
+        } else {
+            pos = formatTime(target);
+            if (duration != C.TIME_UNSET) pos += " / " + formatTime(duration);
+        }
+        showOverlay(pos + "　" + arrow + stepSec + "秒", false);
+    }
+
+    private void returnToLive() {
+        if (player == null) return;
+        if (!player.isCurrentMediaItemLive()) {
+            seekBy(1, 0);
+            return;
+        }
+        player.seekToDefaultPosition();
+        player.play();
+        showOverlay("LIVEに戻りました", false);
+    }
+
+    private static String formatTime(long ms) {
+        long totalSec = Math.max(0, ms / 1000);
+        long h = totalSec / 3600;
+        long m = (totalSec % 3600) / 60;
+        long s = totalSec % 60;
+        if (h > 0) return String.format(Locale.US, "%d:%02d:%02d", h, m, s);
+        return String.format(Locale.US, "%d:%02d", m, s);
+    }
+
     // -------------------------------------------------------- Remote keys
 
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
         switch (keyCode) {
+            case KeyEvent.KEYCODE_DPAD_LEFT:
+            case KeyEvent.KEYCODE_MEDIA_REWIND:
+                if (playing) { seekBy(-1, event.getRepeatCount()); return true; }
+                break;
+            case KeyEvent.KEYCODE_DPAD_RIGHT:
+                if (playing) { seekBy(1, event.getRepeatCount()); return true; }
+                break;
+            case KeyEvent.KEYCODE_MEDIA_FAST_FORWARD:
+                if (playing) { returnToLive(); return true; }
+                break;
             case KeyEvent.KEYCODE_DPAD_UP:
                 if (playing) { switchQuality(-1); return true; }
                 break;

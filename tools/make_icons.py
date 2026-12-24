@@ -54,18 +54,34 @@ def make_banner(path):
 
 
 if __name__ == "__main__":
-    # Leanback banner (320x180) belongs in drawable-xhdpi: in plain
-    # drawable/ (mdpi) Fire TV scales it 2x and crops it.
-    # The 512x512 launcher icon goes in drawable-xxxhdpi.
+    # Android TV icon guidelines: banner + launcher icon in mipmap-*
+    # for every density (banner 160x90..640x360, icon 80..320).
+    # A single 512px icon in drawable-xxxhdpi made Fire TV scale/crop
+    # it in the home row and app list instead of using the banner.
+    from PIL import Image as PILImage
     res = os.path.join(ROOT, "android-app/app/src/main/res")
-    banner_dir = os.path.join(res, "drawable-xhdpi")
-    icon_dir = os.path.join(res, "drawable-xxxhdpi")
     ext = os.path.join(ROOT, "chrome-extension/icons")
-    os.makedirs(banner_dir, exist_ok=True)
-    os.makedirs(icon_dir, exist_ok=True)
     os.makedirs(ext, exist_ok=True)
-    make_icon(os.path.join(icon_dir, "icon.png"), 512)
-    make_banner(os.path.join(banner_dir, "banner.png"))
+    dens = {
+        "mdpi": ((160, 90), 80),
+        "hdpi": ((240, 135), 120),
+        "xhdpi": ((320, 180), 160),
+        "xxhdpi": ((480, 270), 240),
+        "xxxhdpi": ((640, 360), 320),
+    }
+    tmp_banner = os.path.join(res, "banner-master.png")
+    tmp_icon = os.path.join(res, "icon-master.png")
+    make_banner(tmp_banner)          # 320x180 master
+    make_icon(tmp_icon, 512)         # 512x512 master
+    banner = PILImage.open(tmp_banner)
+    icon = PILImage.open(tmp_icon)
+    for d, (bs, isz) in dens.items():
+        out = os.path.join(res, f"mipmap-{d}")
+        os.makedirs(out, exist_ok=True)
+        banner.resize(bs, PILImage.LANCZOS).save(os.path.join(out, "banner.png"))
+        icon.resize((isz, isz), PILImage.LANCZOS).save(os.path.join(out, "icon.png"))
+    os.remove(tmp_banner)
+    os.remove(tmp_icon)
     for s in (16, 32, 48, 128):
         make_icon(os.path.join(ext, f"icon{s}.png"), s)
     print("icons done")
