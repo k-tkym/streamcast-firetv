@@ -1,0 +1,35 @@
+{
+  "action": {
+    "default_icon": {
+      "128": "icons/icon128.png",
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png",
+      "48": "icons/icon48.png"
+    },
+    "default_popup": "popup.html",
+    "default_title": "StreamCast for Fire TV"
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "description": "Send a video stream (HLS/DASH/MP4) from the current tab to the StreamCast app on your Fire TV over the LAN.",
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "icons": {
+    "128": "icons/icon128.png",
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png"
+  },
+  "manifest_version": 3,
+  "name": "StreamCast for Fire TV",
+  "permissions": [
+    "activeTab",
+    "storage",
+    "webRequest",
+    "tabs"
+  ],
+  "version": "1.0.0",
+  "options_page": "options.html"
+}
