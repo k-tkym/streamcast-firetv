@@ -1,0 +1,72 @@
+* { box-sizing: border-box; }
+body {
+  width: 380px;
+  margin: 0;
+  padding: 12px 14px 14px;
+  font-family: "Hiragino Sans", "Noto Sans JP", sans-serif;
+  font-size: 13px;
+  color: #1a2333;
+  background: #f6f8fc;
+}
+h1 { font-size: 16px; margin: 0 0 10px; }
+h1 span { color: #3896ff; font-weight: 600; }
+.box {
+  background: #fff;
+  border: 1px solid #dde5f0;
+  border-radius: 8px;
+  padding: 10px 12px;
+  margin-bottom: 10px;
+}
+.boxTitle { font-weight: 700; margin-bottom: 6px; }
+.hidden { display: none; }
+.row { display: flex; gap: 6px; align-items: center; }
+.row label { white-space: nowrap; }
+input[type="text"], input[type="number"], select {
+  padding: 6px 8px;
+  border: 1px solid #c4d0e2;
+  border-radius: 6px;
+  font-size: 13px;
+  min-width: 0;
+}
+#ip { flex: 1; }
+#port { width: 72px; }
+#manualUrl { flex: 1; }
+button {
+  padding: 6px 12px;
+  border: 1px solid #c4d0e2;
+  border-radius: 6px;
+  background: #eef3fb;
+  cursor: pointer;
+  white-space: nowrap;
+  font-size: 13px;
+}
+button:hover { background: #e0ebfa; }
+button.primary { background: #3896ff; border-color: #3896ff; color: #fff; font-weight: 700; }
+button.primary:hover { background: #2b83e6; }
+button:disabled { opacity: 0.55; cursor: default; }
+.status { font-size: 12px; min-height: 16px; margin-top: 6px; }
+.status.ok { color: #157347; }
+.status.err { color: #c0392b; }
+.muted { color: #68778c; }
+.small { font-size: 11px; margin-top: 6px; line-height: 1.5; }
+.candidates { display: flex; flex-direction: column; gap: 6px; }
+.candidate {
+  display: flex; gap: 8px; align-items: center;
+  width: 100%; text-align: left;
+  padding: 7px 9px;
+}
+.badge {
+  flex: none;
+  font-size: 10px; font-weight: 700;
+  padding: 2px 6px; border-radius: 4px;
+  color: #fff; background: #68778c;
+}
+.badge.hls { background: #3896ff; }
+.badge.dash { background: #8e44ad; }
+.badge.mp4 { background: #157347; }
+.candidate .url {
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 11px; color: #33415c;
+}
+.footer { justify-content: space-between; }
+.footer .status { margin-top: 0; text-align: right; }

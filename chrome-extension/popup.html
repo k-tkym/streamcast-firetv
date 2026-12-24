@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <title>StreamCast for Fire TV</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <h1>StreamCast <span>for Fire TV</span></h1>
+
+  <section class="box">
+    <label for="ip">Fire TV のIPアドレス</label>
+    <div class="row">
+      <input id="ip" type="text" placeholder="192.168.1.20" autocomplete="off" spellcheck="false">
+      <input id="port" type="number" value="8765" min="1" max="65535" title="ポート">
+      <button id="pingBtn" type="button">接続テスト</button>
+    </div>
+    <div id="connStatus" class="status"></div>
+  </section>
+
+  <section id="pluginBox" class="box hidden">
+    <div class="boxTitle" id="pluginTitle">プラグイン</div>
+    <div class="row">
+      <label for="quality">画質</label>
+      <select id="quality">
+        <option value="abr">自動 (ABR)</option>
+        <option value="1080">1080p</option>
+        <option value="360">360p</option>
+        <option value="144">144p</option>
+      </select>
+      <button id="pluginPlayBtn" type="button" class="primary">FireTVで再生</button>
+    </div>
+    <div class="muted small">このサイト用のプラグインが一致しました。API経由で再生URLを取得します。</div>
+  </section>
+
+  <section class="box">
+    <div class="boxTitle">このタブで検出した配信</div>
+    <div id="candidateList" class="candidates"></div>
+    <div id="noCandidates" class="muted small">
+      まだ検出されていません。動画を再生してから、もう一度開いてください。
+    </div>
+  </section>
+
+  <section class="box">
+    <div class="boxTitle">URLを直接入力</div>
+    <div class="row">
+      <input id="manualUrl" type="text" placeholder="https://example.com/stream.m3u8" autocomplete="off" spellcheck="false">
+      <button id="manualPlayBtn" type="button">再生</button>
+    </div>
+  </section>
+
+  <div class="row footer">
+    <button id="stopBtn" type="button">FireTVを停止</button>
+    <button id="optionsBtn" type="button">プラグイン管理</button>
+    <div id="status" class="status"></div>
+  </div>
+
+  <script src="plugin-engine.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>
