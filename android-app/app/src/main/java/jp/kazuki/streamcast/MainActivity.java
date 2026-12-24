@@ -1,7 +1,13 @@
 package jp.kazuki.streamcast;
 
 import android.app.Activity;
+import android.content.Context;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Bitmap;
+import android.graphics.Paint;
+import android.media.MediaMetadataRetriever;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -11,6 +17,7 @@ import android.view.KeyEvent;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -34,7 +41,10 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.HashMap;
 import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * StreamCast for Fire TV.
@@ -46,8 +56,8 @@ import java.util.Locale;
  *   LEFT / RIGHT seek -/+10s (hold to accelerate: 30s, then 60s steps)
  *   UP / DOWN    switch quality (when a quality map was provided)
  *   CENTER       pause / resume
- *   MENU / INFO  toggle info overlay
- *   BACK         stop playback -> waiting screen (again to exit)
+ *   MENU / INFO  toggle info overlay + seek bar (auto-hides after 4s)
+ *   BACK         hide overlay/seek bar if shown, else stop -> waiting (again to exit)
  */
 public class MainActivity extends Activity implements CastServer.Handler {
 
@@ -61,6 +71,17 @@ public class MainActivity extends Activity implements CastServer.Handler {
     private LinearLayout waitingView;
     private TextView waitingStatus;
     private TextView overlayView;
+    private LinearLayout seekBarContainer;
+    private TextView seekTimeLeft;
+    private TextView seekTimeRight;
+    private SeekBarView seekBarView;
+    private ImageView seekPreviewView;
+    private FrameLayout seekPreviewFrame;
+    private final ExecutorService previewExecutor = Executors.newSingleThreadExecutor();
+    private int previewGeneration = 0;
+    private long pendingPreviewTargetMs = -1;
+    private long seekDisplayOverrideMs = -1;
+    private long seekDisplayOverrideUntil = 0;
 
     // Current playback state
     private String currentTitle = "";
@@ -85,6 +106,7 @@ public class MainActivity extends Activity implements CastServer.Handler {
 
     @Override
     protected void onDestroy() {
+        previewExecutor.shutdownNow();
         if (server != null) server.stop();
         if (player != null) player.release();
         super.onDestroy();
@@ -153,6 +175,54 @@ public class MainActivity extends Activity implements CastServer.Handler {
         lp.setMargins(32, 32, 0, 0);
         root.addView(overlayView, lp);
 
+        seekBarContainer = new LinearLayout(this);
+        seekBarContainer.setOrientation(LinearLayout.VERTICAL);
+        seekBarContainer.setBackgroundColor(Color.argb(160, 0, 0, 0));
+        seekBarContainer.setPadding(48, 20, 48, 24);
+        seekBarContainer.setVisibility(View.GONE);
+        seekBarContainer.setFocusable(false);
+
+        seekPreviewFrame = new FrameLayout(this);
+        seekPreviewFrame.setVisibility(View.GONE);
+        seekPreviewView = new ImageView(this);
+        seekPreviewView.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        seekPreviewView.setBackgroundColor(Color.BLACK);
+        seekPreviewView.setVisibility(View.GONE);
+        seekPreviewView.setFocusable(false);
+        FrameLayout.LayoutParams previewLp = new FrameLayout.LayoutParams(dp(240), dp(135));
+        seekPreviewView.setLayoutParams(previewLp);
+        seekPreviewFrame.addView(seekPreviewView);
+        seekBarContainer.addView(seekPreviewFrame, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(135)));
+
+        LinearLayout seekTimeRow = new LinearLayout(this);
+        seekTimeRow.setOrientation(LinearLayout.HORIZONTAL);
+        seekTimeLeft = new TextView(this);
+        seekTimeLeft.setTextColor(Color.WHITE);
+        seekTimeLeft.setTextSize(20);
+        seekTimeRight = new TextView(this);
+        seekTimeRight.setTextColor(Color.LTGRAY);
+        seekTimeRight.setTextSize(20);
+        seekTimeRight.setGravity(Gravity.END);
+        seekTimeRow.addView(seekTimeLeft, new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        seekTimeRow.addView(seekTimeRight, new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        seekBarContainer.addView(seekTimeRow);
+
+        seekBarView = new SeekBarView(this);
+        seekBarView.setFocusable(false);
+        LinearLayout.LayoutParams barLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(28));
+        barLp.topMargin = dp(8);
+        seekBarContainer.addView(seekBarView, barLp);
+
+        FrameLayout.LayoutParams seekLp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT);
+        seekLp.gravity = Gravity.BOTTOM;
+        seekLp.setMargins(48, 0, 48, 48);
+        root.addView(seekBarContainer, seekLp);
+
         setContentView(root);
     }
 
@@ -173,6 +243,203 @@ public class MainActivity extends Activity implements CastServer.Handler {
         overlayVisible = false;
     };
 
+    private int dp(int value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+
+    private final Runnable updateSeekBar = new Runnable() {
+        @Override
+        public void run() {
+            refreshSeekBar();
+            if (seekBarContainer.getVisibility() == View.VISIBLE) {
+                mainHandler.postDelayed(this, 250);
+            }
+        }
+    };
+
+    private final Runnable hideSeekBar = () -> {
+        seekBarContainer.setVisibility(View.GONE);
+        seekPreviewView.setVisibility(View.GONE);
+        seekPreviewFrame.setVisibility(View.GONE);
+        previewGeneration++;
+        cancelSeekPreview();
+        mainHandler.removeCallbacks(updateSeekBar);
+    };
+
+    /** Show the bottom seek bar (or a plain LIVE label when not seekable). */
+    private void showSeekBar() {
+        if (!playing || player == null) return;
+        seekBarContainer.setVisibility(View.VISIBLE);
+        mainHandler.removeCallbacks(hideSeekBar);
+        mainHandler.postDelayed(hideSeekBar, 4000);
+        mainHandler.removeCallbacks(updateSeekBar);
+        mainHandler.post(updateSeekBar);
+    }
+
+    private void cancelSeekPreview() {
+        mainHandler.removeCallbacks(fetchSeekPreview);
+    }
+
+    private final Runnable fetchSeekPreview = () -> {
+        final long targetMs = pendingPreviewTargetMs;
+        final String url = currentUrl;
+        if (targetMs < 0 || url == null || !url.startsWith("http")) return;
+        final int generation = ++previewGeneration;
+        previewExecutor.execute(() -> {
+            Bitmap frame = null;
+            MediaMetadataRetriever retriever = new MediaMetadataRetriever();
+            try {
+                retriever.setDataSource(url, new HashMap<>());
+                if (Build.VERSION.SDK_INT >= 27) {
+                    frame = retriever.getScaledFrameAtTime(
+                            targetMs * 1000L,
+                            MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 320, 180);
+                } else {
+                    frame = retriever.getFrameAtTime(
+                            targetMs * 1000L,
+                            MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
+                }
+            } catch (Exception e) {
+                Log.d(TAG, "Seek preview unavailable: " + e.getMessage());
+            } finally {
+                try { retriever.release(); } catch (Exception ignored) { }
+            }
+            final Bitmap result = frame;
+            if (result == null) return;
+            mainHandler.post(() -> {
+                if (generation != previewGeneration
+                        || seekBarContainer.getVisibility() != View.VISIBLE) return;
+                seekPreviewView.setImageBitmap(result);
+                seekPreviewFrame.setVisibility(View.VISIBLE);
+                seekPreviewView.setVisibility(View.VISIBLE);
+                positionSeekPreview();
+                // Keep the bar up a bit longer so the preview can be seen.
+                mainHandler.removeCallbacks(hideSeekBar);
+                mainHandler.postDelayed(hideSeekBar, 4000);
+            });
+        });
+    };
+
+    /** Debounced (300ms after the last seek key) preview frame fetch, VOD only. */
+    private void scheduleSeekPreview(long targetMs) {
+        if (player == null || player.isCurrentMediaItemLive()) return;
+        pendingPreviewTargetMs = targetMs;
+        seekPreviewView.setVisibility(View.GONE);
+        seekPreviewFrame.setVisibility(View.GONE);
+        mainHandler.removeCallbacks(fetchSeekPreview);
+        mainHandler.postDelayed(fetchSeekPreview, 300);
+    }
+
+    private void positionSeekPreview() {
+        if (seekPreviewView.getVisibility() != View.VISIBLE || player == null) return;
+        long duration = player.getDuration();
+        if (duration <= 0) return;
+        long position = seekDisplayOverrideMs >= 0
+                ? seekDisplayOverrideMs : player.getCurrentPosition();
+        float frac = Math.min(1f, Math.max(0f, (float) position / duration));
+        int containerW = seekBarContainer.getWidth()
+                - seekBarContainer.getPaddingLeft() - seekBarContainer.getPaddingRight();
+        int previewW = dp(240);
+        int x = Math.round(frac * Math.max(0, containerW - previewW));
+        FrameLayout.LayoutParams lp =
+                (FrameLayout.LayoutParams) seekPreviewView.getLayoutParams();
+        if (lp.leftMargin != x) {
+            lp.leftMargin = x;
+            seekPreviewView.setLayoutParams(lp);
+        }
+    }
+
+    private void refreshSeekBar() {
+        if (player == null) return;
+        boolean live = player.isCurrentMediaItemLive();
+        Timeline.Window window = currentWindow();
+        if (live && seekNotPossible(window)) {
+            seekBarView.setVisibility(View.GONE);
+            seekTimeLeft.setText("● LIVE");
+            seekTimeLeft.setTextColor(Color.rgb(0xFF, 0x52, 0x52));
+            seekTimeRight.setText("");
+            return;
+        }
+        seekBarView.setVisibility(View.VISIBLE);
+        seekTimeLeft.setTextColor(Color.WHITE);
+        long duration = player.getDuration();
+        long position = player.getCurrentPosition();
+        // While a seek is settling, keep the thumb at the requested target
+        // so repeated seeks show the destination immediately.
+        if (seekDisplayOverrideMs >= 0
+                && System.currentTimeMillis() < seekDisplayOverrideUntil
+                && Math.abs(position - seekDisplayOverrideMs) > 2000) {
+            position = seekDisplayOverrideMs;
+        } else {
+            seekDisplayOverrideMs = -1;
+        }
+        long buffered = Math.max(position, player.getBufferedPosition());
+        seekBarView.setProgress(position, buffered, duration);
+        if (live) {
+            long lag = duration == C.TIME_UNSET ? 0 : Math.max(0, duration - position);
+            seekTimeLeft.setText(lag < 5000 ? "● LIVE" : "● LIVE -" + formatTime(lag));
+            seekTimeRight.setText(duration == C.TIME_UNSET ? "" : "LIVE");
+        } else {
+            seekTimeLeft.setText(formatTime(position));
+            seekTimeRight.setText(duration == C.TIME_UNSET ? "" : formatTime(duration));
+        }
+        positionSeekPreview();
+    }
+
+    /** Non-focusable custom seek bar: track, buffered range, played range, thumb. */
+    private static class SeekBarView extends View {
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private long positionMs;
+        private long bufferedMs;
+        private long durationMs = C.TIME_UNSET;
+
+        SeekBarView(Context context) {
+            super(context);
+            setFocusable(false);
+        }
+
+        void setProgress(long position, long buffered, long duration) {
+            positionMs = position;
+            bufferedMs = buffered;
+            durationMs = duration;
+            invalidate();
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            float w = getWidth();
+            float cy = getHeight() / 2f;
+            float trackH = Math.max(4f, getHeight() * 0.18f);
+            float thumbR = getHeight() * 0.38f;
+            float left = thumbR;
+            float right = w - thumbR;
+            float span = Math.max(1f, right - left);
+            float posFrac = durationMs > 0
+                    ? Math.min(1f, Math.max(0f, (float) positionMs / durationMs)) : 0f;
+            float bufFrac = durationMs > 0
+                    ? Math.min(1f, Math.max(posFrac, (float) bufferedMs / durationMs)) : 0f;
+
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(Color.argb(90, 255, 255, 255));
+            canvas.drawRoundRect(left, cy - trackH / 2, right, cy + trackH / 2,
+                    trackH / 2, trackH / 2, paint);
+            paint.setColor(Color.argb(160, 255, 255, 255));
+            if (bufFrac > 0) {
+                canvas.drawRoundRect(left, cy - trackH / 2, left + span * bufFrac,
+                        cy + trackH / 2, trackH / 2, trackH / 2, paint);
+            }
+            paint.setColor(Color.rgb(0x38, 0x96, 0xFF));
+            if (posFrac > 0) {
+                canvas.drawRoundRect(left, cy - trackH / 2, left + span * posFrac,
+                        cy + trackH / 2, trackH / 2, trackH / 2, paint);
+            }
+            canvas.drawCircle(left + span * posFrac, cy, thumbR, paint);
+            paint.setColor(Color.WHITE);
+            canvas.drawCircle(left + span * posFrac, cy, thumbR * 0.45f, paint);
+        }
+    }
+
     private String infoText() {
         StringBuilder sb = new StringBuilder();
         sb.append(currentTitle.isEmpty() ? "(タイトルなし)" : currentTitle);
@@ -188,7 +455,7 @@ public class MainActivity extends Activity implements CastServer.Handler {
         }
         sb.append("\n◀▶ シーク（長押しで加速）　早送りキー/▶長押し LIVEに戻る");
         if (!qualityUrls.isEmpty()) sb.append("\n▲▼ 画質切替");
-        sb.append("　● 一時停止/再開　戻る 停止");
+        sb.append("　● 一時停止/再開　戻る 表示を消す/停止");
         return sb.toString();
     }
 
@@ -313,6 +580,7 @@ public class MainActivity extends Activity implements CastServer.Handler {
         playerView.setVisibility(View.GONE);
         waitingView.setVisibility(View.VISIBLE);
         hideOverlay.run();
+        hideSeekBar.run();
         updateWaitingScreen();
     }
 
@@ -360,6 +628,7 @@ public class MainActivity extends Activity implements CastServer.Handler {
         Timeline.Window window = currentWindow();
         if (seekNotPossible(window)) {
             showOverlay("この配信はシークできません", false);
+            showSeekBar();
             return;
         }
         long stepSec = repeatCount == 0 ? 10 : (repeatCount < 5 ? 30 : 60);
@@ -368,6 +637,10 @@ public class MainActivity extends Activity implements CastServer.Handler {
         if (target < 0) target = 0;
         if (duration != C.TIME_UNSET && target > duration) target = duration;
         player.seekTo(target);
+        seekDisplayOverrideMs = target;
+        seekDisplayOverrideUntil = System.currentTimeMillis() + 3000;
+        showSeekBar();
+        scheduleSeekPreview(target);
         String arrow = direction < 0 ? "◀◀" : "▶▶";
         String pos;
         if (live) {
@@ -388,7 +661,9 @@ public class MainActivity extends Activity implements CastServer.Handler {
         }
         player.seekToDefaultPosition();
         player.play();
+        seekDisplayOverrideMs = -1;
         showOverlay("LIVEに戻りました", false);
+        showSeekBar();
     }
 
     private static String formatTime(long ms) {
@@ -432,20 +707,32 @@ public class MainActivity extends Activity implements CastServer.Handler {
                         player.play();
                         showOverlay("再生中", false);
                     }
+                    showSeekBar();
                     return true;
                 }
                 break;
             case KeyEvent.KEYCODE_MENU:
             case KeyEvent.KEYCODE_INFO:
                 if (playing) {
-                    if (overlayVisible) hideOverlay.run();
-                    else showOverlay(infoText(), true);
+                    if (overlayVisible) {
+                        hideOverlay.run();
+                        hideSeekBar.run();
+                    } else {
+                        showOverlay(infoText(), true);
+                        showSeekBar();
+                    }
                     return true;
                 }
                 break;
             case KeyEvent.KEYCODE_BACK:
                 if (playing) {
-                    stopOnUi();
+                    if (overlayVisible
+                            || seekBarContainer.getVisibility() == View.VISIBLE) {
+                        hideOverlay.run();
+                        hideSeekBar.run();
+                    } else {
+                        stopOnUi();
+                    }
                     return true;
                 }
                 break;
