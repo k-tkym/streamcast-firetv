@@ -55,6 +55,9 @@ async function main() {
       assert.ok(url.includes("room_id=190685"));
       return {
         streaming_url_list: [
+          // WebRTC variants come first in the real API and must be skipped.
+          { url: "webrtc://cdn.example.com/live/abc_main_ss", label: "1080p" },
+          { url: "webrtc://cdn.example.com/live/abc_main_mm", label: "360p" },
           { url: "https://cdn.example.com/live/abc_main_ll.m3u8", label: "144p" },
           { url: "https://cdn.example.com/live/abc_main_mm.m3u8", label: "360p" },
           { url: "https://cdn.example.com/live/abc_main_ss.m3u8", label: "1080p" },
