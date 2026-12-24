@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <title>StreamCast プラグイン管理</title>
+  <link rel="stylesheet" href="options.css">
+</head>
+<body>
+  <h1>StreamCast プラグイン管理</h1>
+  <p class="muted">
+    プラグインは、ネットワーク検出でURLが得られないサイト（WebRTC再生など）向けの
+    宣言的アダプタです。実行コードは含まれず、宣言されたURLへの取得だけを行います。
+    実行はポップアップでボタンを押したときだけです。
+  </p>
+
+  <section class="box">
+    <h2>プラグインを追加</h2>
+    <div class="row">
+      <input id="fileInput" type="file" accept=".json,application/json">
+    </div>
+    <p class="muted small">またはJSONを貼り付け:</p>
+    <textarea id="pasteInput" rows="8" spellcheck="false"
+      placeholder='{"id":"example","name":"Example","match":[...],"resolve":{...}}'></textarea>
+    <div class="row">
+      <button id="importBtn" type="button" class="primary">インポート</button>
+    </div>
+    <div id="importStatus" class="status"></div>
+    <div id="consentBox" class="consent hidden">
+      <p id="consentText"></p>
+      <div class="row">
+        <button id="consentYes" type="button" class="primary">この内容で追加する</button>
+        <button id="consentNo" type="button">キャンセル</button>
+      </div>
+    </div>
+  </section>
+
+  <section class="box">
+    <h2>インストール済みプラグイン</h2>
+    <div id="pluginList"></div>
+    <p id="noPlugins" class="muted">まだプラグインがありません。</p>
+  </section>
+
+  <script src="plugin-engine.js"></script>
+  <script src="options.js"></script>
+</body>
+</html>
