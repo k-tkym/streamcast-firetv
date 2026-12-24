@@ -3,43 +3,62 @@
 "use strict";
 
 const assert = require("assert");
-const fs = require("fs");
-const path = require("path");
 const engine = require("../chrome-extension/plugin-engine.js");
 
-const showroom = JSON.parse(
-  fs.readFileSync(path.join(__dirname, "../plugins/showroom.json"), "utf8")
-);
+// Inline example plugin fixture.
+const example = {
+  id: "example",
+  name: "Example",
+  version: "1.0.0",
+  match: [{ pattern: "https://example.com/watch/{video_id}" }],
+  resolve: {
+    steps: [
+      {
+        fetch: "https://example.com/api/video/status?id={{video_id}}",
+        save: { stream_id: "$.stream_id", is_live: "$.is_live", title: "$.title" },
+        require: { is_live: true },
+        error: "配信中ではありません",
+      },
+      {
+        fetch: "https://example.com/api/video/streams?id={{stream_id}}",
+        save: { list: "$.streaming_url_list" },
+      },
+    ],
+    streams: {
+      from: "{{list}}",
+      urlField: "url",
+      labelField: "label",
+      labelBySuffix: { _abr: "abr", _ss: "1080", _mm: "360", _ll: "144" },
+    },
+  },
+};
 
 async function main() {
-  // --- validation: shipped plugin is valid
-  assert.deepStrictEqual(engine.validatePlugin(showroom), []);
+  // --- validation: example plugin is valid
+  assert.deepStrictEqual(engine.validatePlugin(example), []);
 
   // --- validation: bad inputs are rejected
   assert.ok(engine.validatePlugin(null).length > 0);
   assert.ok(engine.validatePlugin({}).length >= 3);
   assert.ok(engine.validatePlugin({ id: "x", name: "X", match: [], resolve: {} }).length > 0);
-  const badFetch = JSON.parse(JSON.stringify(showroom));
+  const badFetch = JSON.parse(JSON.stringify(example));
   badFetch.resolve.steps[0].fetch = "javascript:alert(1)";
   assert.ok(engine.validatePlugin(badFetch).some((e) => e.includes("fetch")));
-  const badId = JSON.parse(JSON.stringify(showroom));
+  const badId = JSON.parse(JSON.stringify(example));
   badId.id = "bad id!";
   assert.ok(engine.validatePlugin(badId).some((e) => e.includes("id")));
 
   // --- hosts for consent display
-  assert.deepStrictEqual(engine.pluginHosts(showroom), ["www.showroom-live.com"]);
+  assert.deepStrictEqual(engine.pluginHosts(example), ["example.com"]);
 
   // --- matching / captures
   assert.deepStrictEqual(
-    engine.matchPlugin(showroom, "https://www.showroom-live.com/r/nekojita"),
-    { url_key: "nekojita" }
+    engine.matchPlugin(example, "https://example.com/watch/abc123"),
+    { video_id: "abc123" }
   );
+  assert.strictEqual(engine.matchPlugin(example, "https://example.com/"), null);
   assert.strictEqual(
-    engine.matchPlugin(showroom, "https://www.showroom-live.com/"),
-    null
-  );
-  assert.strictEqual(
-    engine.matchPlugin(showroom, "https://example.com/r/nekojita"),
+    engine.matchPlugin(example, "https://other.example.net/watch/abc123"),
     null
   );
 
@@ -47,15 +66,15 @@ async function main() {
   const calls = [];
   const mockFetch = async (url) => {
     calls.push(url);
-    if (url.includes("/api/room/status")) {
-      assert.ok(url.includes("room_url_key=nekojita"));
-      return { room_id: 190685, is_live: true, room_name: "テストルーム" };
+    if (url.includes("/api/video/status")) {
+      assert.ok(url.includes("id=abc123"));
+      return { stream_id: 42, is_live: true, title: "テスト配信" };
     }
-    if (url.includes("/api/live/streaming_url")) {
-      assert.ok(url.includes("room_id=190685"));
+    if (url.includes("/api/video/streams")) {
+      assert.ok(url.includes("id=42"));
       return {
         streaming_url_list: [
-          // WebRTC variants come first in the real API and must be skipped.
+          // Non-HTTP(S) variants (e.g. WebRTC) must be skipped.
           { url: "webrtc://cdn.example.com/live/abc_main_ss", label: "1080p" },
           { url: "webrtc://cdn.example.com/live/abc_main_mm", label: "360p" },
           { url: "https://cdn.example.com/live/abc_main_ll.m3u8", label: "144p" },
@@ -69,11 +88,11 @@ async function main() {
   };
 
   const result = await engine.resolvePlugin(
-    showroom,
-    "https://www.showroom-live.com/r/nekojita",
+    example,
+    "https://example.com/watch/abc123",
     mockFetch
   );
-  assert.strictEqual(result.title, "テストルーム");
+  assert.strictEqual(result.title, "テスト配信");
   assert.deepStrictEqual(result.urls, {
     "144": "https://cdn.example.com/live/abc_main_ll.m3u8",
     "360": "https://cdn.example.com/live/abc_main_mm.m3u8",
@@ -84,10 +103,10 @@ async function main() {
 
   // --- not live -> plugin error message
   await assert.rejects(
-    engine.resolvePlugin(showroom, "https://www.showroom-live.com/r/nekojita", async () => ({
-      room_id: 1,
+    engine.resolvePlugin(example, "https://example.com/watch/abc123", async () => ({
+      stream_id: 1,
       is_live: false,
-      room_name: "x",
+      title: "x",
     })),
     /配信中ではありません/
   );
@@ -96,11 +115,11 @@ async function main() {
   const generic = {
     id: "generic",
     name: "Generic",
-    match: [{ pattern: "https://example.com/watch/{id}" }],
+    match: [{ pattern: "https://example.org/watch/{id}" }],
     resolve: {
       steps: [
         {
-          fetch: "https://example.com/api?id={{id}}",
+          fetch: "https://example.org/api?id={{id}}",
           save: { list: "$.data.streams", title: "$.data.title" },
         },
       ],
@@ -110,20 +129,20 @@ async function main() {
   assert.deepStrictEqual(engine.validatePlugin(generic), []);
   const g = await engine.resolvePlugin(
     generic,
-    "https://example.com/watch/42",
+    "https://example.org/watch/42",
     async () => ({
       data: {
         title: "動画",
         streams: [
-          { src: "https://cdn.example.com/a.m3u8", quality: "720" },
-          { src: "https://cdn.example.com/b.m3u8" },
+          { src: "https://cdn.example.org/a.m3u8", quality: "720" },
+          { src: "https://cdn.example.org/b.m3u8" },
         ],
       },
     })
   );
   assert.deepStrictEqual(g.urls, {
-    "720": "https://cdn.example.com/a.m3u8",
-    abr: "https://cdn.example.com/b.m3u8",
+    "720": "https://cdn.example.org/a.m3u8",
+    abr: "https://cdn.example.org/b.m3u8",
   });
 
   console.log("plugin-engine tests: all passed");

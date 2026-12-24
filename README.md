@@ -8,18 +8,17 @@ Chromeで見ている動画配信（HLS / DASH / MP4）を、同じLAN内のFire
   検出して一覧表示し、クリックでFire TVへ送信
 - **プラグイン（宣言的JSON）**: ネットワーク検出ではURLが得られないサイト
   （WebRTC再生など）向けのアダプタ。実行コードを含まないJSON形式で、
-  ユーザーがインポートして使います。例として `plugins/showroom.json` を同梱しています
+  ユーザーがインポートして使います
   （拡張本体にはサイト固有コードは含まれていません）。
 
 ## 免責・利用条件
 
-- 本ツールは非公式ツールであり、SHOWROOMその他の配信サービスとは一切関係ありません。
+- 本ツールは非公式ツールであり、各配信サービスとは一切関係ありません。
 - 自分が視聴する権利のある配信を、個人的に視聴する用途を想定しています。
 - 録画・再配布機能はありません。各サービスの利用規約に従って利用してください。
 - 配信URLは配信ごとに変わり、有効期限がある場合があります。その場合は再送信してください。
 
-> Disclaimer (English): Unofficial tool, not affiliated with SHOWROOM or any
-> streaming service. For personal viewing of streams you are entitled to
+> Disclaimer (English): Unofficial tool, not affiliated with any streaming service. For personal viewing of streams you are entitled to
 > watch. No recording or redistribution features. Follow each service's terms.
 
 ## セットアップ
@@ -47,12 +46,12 @@ Chromeで見ている動画配信（HLS / DASH / MP4）を、同じLAN内のFire
 
 ### 3. プラグインの追加（任意）
 
-ネットワーク検出でURLが取れないサイト用です。例: SHOWROOMはブラウザ再生が
-WebRTCのため、m3u8がネットワークに現れません。公開API経由でHLS URLを取得する
-プラグイン `plugins/showroom.json` を同梱しています。
+ネットワーク検出でURLが取れないサイト用です。例えばブラウザ再生がWebRTCの
+サイトではm3u8がネットワークに現れません。その場合は、公開API経由でHLS URLを
+取得するようなプラグインJSONを自分で用意してインポートします（形式は下記参照）。
 
 1. 拡張ポップアップの「プラグイン管理」を開く（または拡張のオプション画面）。
-2. `plugins/showroom.json` をファイル選択、または中身を貼り付けて「インポート」。
+2. プラグインJSONをファイル選択、または中身を貼り付けて「インポート」。
 3. 接続先ホスト名が表示されるので、確認して「この内容で追加する」。
 4. 対象サイトのタブでポップアップを開くと、プラグイン名の再生ボタンが表示されます。
 
@@ -94,20 +93,20 @@ evalが禁止されているためでもあり、監査しやすくするため�
 
 ```json
 {
-  "id": "showroom",
-  "name": "SHOWROOM",
+  "id": "example",
+  "name": "Example",
   "version": "1.0.0",
-  "match": [{ "pattern": "https://www.showroom-live.com/r/{url_key}" }],
+  "match": [{ "pattern": "https://example.com/watch/{video_id}" }],
   "resolve": {
     "steps": [
       {
-        "fetch": "https://www.showroom-live.com/api/room/status?room_url_key={{url_key}}",
-        "save": { "room_id": "$.room_id", "is_live": "$.is_live", "title": "$.room_name" },
+        "fetch": "https://example.com/api/video/status?id={{video_id}}",
+        "save": { "stream_id": "$.stream_id", "is_live": "$.is_live", "title": "$.title" },
         "require": { "is_live": true },
         "error": "配信中ではありません"
       },
       {
-        "fetch": "https://www.showroom-live.com/api/live/streaming_url?room_id={{room_id}}&abr_available=1",
+        "fetch": "https://example.com/api/video/streams?id={{stream_id}}",
         "save": { "list": "$.streaming_url_list" }
       }
     ],
