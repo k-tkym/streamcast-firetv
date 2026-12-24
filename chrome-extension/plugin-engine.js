@@ -213,6 +213,9 @@
     for (const entry of list) {
       const url = typeof entry === "string" ? entry : entry && entry[urlField];
       if (!url || typeof url !== "string") continue;
+      // Skip non-HTTP entries (e.g. webrtc:// variants that some APIs
+      // list before the HLS ones with the same quality suffixes).
+      if (!/^https?:\/\//i.test(url)) continue;
       let label = null;
       const pathOnly = url.split("?")[0];
       for (const [suffix, name] of Object.entries(labelBySuffix)) {
