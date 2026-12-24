@@ -1,0 +1,20 @@
+# Build artifacts
+*.apk
+*.aab
+.gradle/
+**/build/
+local.properties
+
+# Toolchain (downloaded locally, not part of the repo)
+toolchain/
+android-sdk/
+
+# Signing
+*.keystore
+*.jks
+keystore.properties
+
+# OS / editor
+.DS_Store
+.idea/
+*.iml
