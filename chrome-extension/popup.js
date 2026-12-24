@@ -126,6 +126,67 @@ async function playViaPlugin(plugin) {
   }
 }
 
+
+// ------------------------------------------------------------- Discovery
+// Chrome extensions cannot send mDNS/UDP multicast, so discovery is a
+// LAN scan: probe GET /ping on port 8765 across likely /24 subnets and
+// keep only hosts that answer as StreamCast. Runs only on button click.
+
+async function probeHost(ip, port) {
+  try {
+    const json = await fetchJson(`http://${ip}:${port}/ping`, {}, 700);
+    return json && json.ok && json.app === "streamcast" ? ip : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+async function scanSubnet(prefix, port, onProgress) {
+  const hosts = [];
+  for (let i = 1; i <= 254; i++) hosts.push(`${prefix}.${i}`);
+  let idx = 0;
+  const found = [];
+  async function worker() {
+    while (idx < hosts.length) {
+      const ip = hosts[idx++];
+      const hit = await probeHost(ip, port);
+      if (hit) found.push(hit);
+      if (onProgress) onProgress(idx, hosts.length);
+    }
+  }
+  await Promise.all(Array.from({ length: 32 }, worker));
+  return found;
+}
+
+async function discoverFireTv() {
+  const el = $("connStatus");
+  const port = $("port").value.trim() || "8765";
+  const prefixes = [];
+  const current = $("ip").value.trim();
+  const m = current.match(/^(\d+\.\d+\.\d+)\.\d+$/);
+  if (m) prefixes.push(m[1]);
+  for (const p of ["192.168.0", "192.168.1", "192.168.10", "192.168.11",
+                   "192.168.2", "192.168.100", "10.0.0", "172.16.0"]) {
+    if (!prefixes.includes(p)) prefixes.push(p);
+  }
+  $("discoverBtn").disabled = true;
+  try {
+    for (const prefix of prefixes) {
+      setStatus(el, `探索中… ${prefix}.0/24`);
+      const found = await scanSubnet(prefix, port);
+      if (found.length) {
+        $("ip").value = found[0];
+        await saveSettings();
+        setStatus(el, `見つかりました: ${found.join(", ")}`, "ok");
+        return;
+      }
+    }
+    setStatus(el, "見つかりませんでした（Fire TVでStreamCastアプリを開いていますか？）", "err");
+  } finally {
+    $("discoverBtn").disabled = false;
+  }
+}
+
 // --------------------------------------------------------------- Popup
 
 async function renderCandidates() {
@@ -196,6 +257,8 @@ async function init() {
       setStatus(el, `接続できません: ${e.message}（同じLANか、アプリが開いているか確認してください）`, "err");
     }
   });
+
+  $("discoverBtn").addEventListener("click", discoverFireTv);
 
   $("manualPlayBtn").addEventListener("click", () => {
     const url = $("manualUrl").value.trim();
