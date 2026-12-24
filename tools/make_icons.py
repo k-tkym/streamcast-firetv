@@ -54,12 +54,18 @@ def make_banner(path):
 
 
 if __name__ == "__main__":
-    res = os.path.join(ROOT, "android-app/app/src/main/res/drawable")
+    # Leanback banner (320x180) belongs in drawable-xhdpi: in plain
+    # drawable/ (mdpi) Fire TV scales it 2x and crops it.
+    # The 512x512 launcher icon goes in drawable-xxxhdpi.
+    res = os.path.join(ROOT, "android-app/app/src/main/res")
+    banner_dir = os.path.join(res, "drawable-xhdpi")
+    icon_dir = os.path.join(res, "drawable-xxxhdpi")
     ext = os.path.join(ROOT, "chrome-extension/icons")
-    os.makedirs(res, exist_ok=True)
+    os.makedirs(banner_dir, exist_ok=True)
+    os.makedirs(icon_dir, exist_ok=True)
     os.makedirs(ext, exist_ok=True)
-    make_icon(os.path.join(res, "icon.png"), 512)
-    make_banner(os.path.join(res, "banner.png"))
+    make_icon(os.path.join(icon_dir, "icon.png"), 512)
+    make_banner(os.path.join(banner_dir, "banner.png"))
     for s in (16, 32, 48, 128):
         make_icon(os.path.join(ext, f"icon{s}.png"), s)
     print("icons done")
