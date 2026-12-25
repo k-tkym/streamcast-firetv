@@ -85,6 +85,7 @@ public class MainActivity extends Activity implements CastServer.Handler {
     private String fixedTrackKey = "";
     private String fixedTrackLabel = "";
     private boolean playing = false;
+    private volatile boolean foreground = false;
     private int retryCount = 0;
     private boolean overlayVisible = false;
 
@@ -101,6 +102,7 @@ public class MainActivity extends Activity implements CastServer.Handler {
     @Override
     protected void onStart() {
         super.onStart();
+        foreground = true;
         // Only accept cast requests while the app is in the foreground.
         if (server != null) server.start();
     }
@@ -108,9 +110,13 @@ public class MainActivity extends Activity implements CastServer.Handler {
     @Override
     protected void onStop() {
         // Going home / switching apps closes the unauthenticated LAN
-        // server so nothing can send playback requests in the background.
-        // Playback itself is left as-is.
+        // server so nothing can send playback requests in the background,
+        // and stops playback so audio does not keep playing unseen.
+        // Returning to the app shows the waiting screen; a new cast
+        // request is needed to play again.
+        foreground = false;
         if (server != null) server.stop();
+        if (playing) stopOnUi();
         super.onStop();
     }
 
@@ -776,7 +782,7 @@ public class MainActivity extends Activity implements CastServer.Handler {
     // --------------------------------------------------------- HTTP handler
 
     @Override
-    public String onPlayRequest(JSONObject body) throws Exception {
+    public String onPlayRequest(JSONObject body, int session) throws Exception {
         final String title = body.optString("title", "");
         final String quality = body.optString("quality", "");
         final String type = body.optString("type", "");
@@ -803,13 +809,22 @@ public class MainActivity extends Activity implements CastServer.Handler {
         if (urls.isEmpty() && singleUrl.isEmpty()) {
             return "{\"ok\":false,\"error\":\"url or urls required\"}";
         }
-        mainHandler.post(() -> playOnUi(title, urls, quality, singleUrl, type));
+        mainHandler.post(() -> {
+            // Drop requests from a stopped server session (e.g. accepted
+            // before going home but processed afterwards) and never start
+            // playback while in the background.
+            if (foreground && server != null && server.isCurrentSession(session)) {
+                playOnUi(title, urls, quality, singleUrl, type);
+            }
+        });
         return "{\"ok\":true}";
     }
 
     @Override
-    public String onStopRequest() {
-        mainHandler.post(this::stopOnUi);
+    public String onStopRequest(int session) {
+        mainHandler.post(() -> {
+            if (server != null && server.isCurrentSession(session)) stopOnUi();
+        });
         return "{\"ok\":true}";
     }
 
