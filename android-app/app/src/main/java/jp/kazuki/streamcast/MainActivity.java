@@ -95,8 +95,23 @@ public class MainActivity extends Activity implements CastServer.Handler {
         buildUi();
         initPlayer();
         server = new CastServer(this);
-        server.start();
         updateWaitingScreen();
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        // Only accept cast requests while the app is in the foreground.
+        if (server != null) server.start();
+    }
+
+    @Override
+    protected void onStop() {
+        // Going home / switching apps closes the unauthenticated LAN
+        // server so nothing can send playback requests in the background.
+        // Playback itself is left as-is.
+        if (server != null) server.stop();
+        super.onStop();
     }
 
     @Override
