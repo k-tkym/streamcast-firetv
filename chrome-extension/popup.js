@@ -189,6 +189,57 @@ async function discoverFireTv() {
 
 // --------------------------------------------------------------- Popup
 
+// --------------------------------------------------------- Stream info
+// Quality metadata (resolution/bitrate) declared by HLS master
+// playlists and DASH manifests. Fetched asynchronously after the
+// candidate list renders so it never blocks the popup; any failure
+// (network, non-manifest body, media playlist) just leaves the row
+// without a quality line. No credentials are sent.
+
+const streamInfoCache = new Map();
+
+async function fetchStreamInfo(candidate) {
+  if (candidate.type !== "hls" && candidate.type !== "dash") return null;
+  if (streamInfoCache.has(candidate.url)) return streamInfoCache.get(candidate.url);
+  const promise = (async () => {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 4000);
+    try {
+      const res = await fetch(candidate.url, {
+        credentials: "omit",
+        signal: ctrl.signal,
+      });
+      if (!res.ok) return null;
+      const text = await res.text();
+      const parsed = window.StreamCastStreamInfo.parseManifest(text, candidate.type);
+      return window.StreamCastStreamInfo.summarize(parsed.variants);
+    } catch (e) {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  })();
+  streamInfoCache.set(candidate.url, promise);
+  return promise;
+}
+
+// Fill quality lines with a small concurrency cap so a tab full of
+// candidates does not fire 20 manifest requests at once.
+async function fillStreamInfo(jobs) {
+  let idx = 0;
+  async function worker() {
+    while (idx < jobs.length) {
+      const job = jobs[idx++];
+      const summary = await fetchStreamInfo(job.candidate);
+      if (!summary || !job.el.isConnected) continue;
+      job.el.textContent = summary.label;
+      job.el.classList.remove("hidden");
+      job.btn.title = `${job.candidate.url}\n${summary.detail}`;
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(4, jobs.length) }, worker));
+}
+
 async function renderCandidates() {
   const listEl = $("candidateList");
   listEl.innerHTML = "";
@@ -207,6 +258,7 @@ async function renderCandidates() {
     /(master|abr|index|playlist)/i.test(c.url.split("?")[0]) ? 0 : 1;
   candidates.sort((a, b) => masterScore(a) - masterScore(b) || b.ts - a.ts);
   $("noCandidates").style.display = candidates.length ? "none" : "block";
+  const infoJobs = [];
   for (const c of candidates) {
     const btn = document.createElement("button");
     btn.type = "button";
@@ -215,13 +267,23 @@ async function renderCandidates() {
     const badge = document.createElement("span");
     badge.className = `badge ${c.type}`;
     badge.textContent = c.type.toUpperCase();
+    const main = document.createElement("span");
+    main.className = "main";
     const label = document.createElement("span");
     label.className = "url";
     label.textContent = shorten(c.url);
-    btn.append(badge, label);
+    const quality = document.createElement("span");
+    quality.className = "quality hidden";
+    main.append(label, quality);
+    btn.append(badge, main);
     btn.addEventListener("click", () => playGeneric(c.url, c.type));
     listEl.appendChild(btn);
+    if (c.type === "hls" || c.type === "dash") {
+      infoJobs.push({ candidate: c, el: quality, btn });
+    }
   }
+  // Fire and forget: quality lines fill in as manifests arrive.
+  fillStreamInfo(infoJobs);
 }
 
 async function init() {

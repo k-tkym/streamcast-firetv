@@ -64,9 +64,17 @@ button:disabled { opacity: 0.55; cursor: default; }
 .badge.hls { background: #3896ff; }
 .badge.dash { background: #8e44ad; }
 .badge.mp4 { background: #157347; }
+.candidate .main {
+  display: flex; flex-direction: column; gap: 1px;
+  min-width: 0;
+}
 .candidate .url {
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   font-size: 11px; color: #33415c;
+}
+.candidate .quality {
+  font-size: 11px; font-weight: 600; color: #157347;
+  white-space: nowrap;
 }
 .footer { justify-content: space-between; }
 .footer .status { margin-top: 0; text-align: right; }
