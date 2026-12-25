@@ -45,7 +45,7 @@ public class CastServer {
         this.handler = handler;
     }
 
-    public void start() {
+    public synchronized void start() {
         if (running) return;
         running = true;
         thread = new Thread(this::serveLoop, "cast-server");
@@ -53,26 +53,43 @@ public class CastServer {
         thread.start();
     }
 
-    public void stop() {
+    public synchronized void stop() {
         running = false;
         try {
             if (serverSocket != null) serverSocket.close();
         } catch (IOException ignored) {
         }
+        serverSocket = null;
+        thread = null;
     }
 
     private void serveLoop() {
+        ServerSocket socket = null;
         try {
-            serverSocket = new ServerSocket(PORT);
+            socket = new ServerSocket();
+            socket.setReuseAddress(true);
+            socket.bind(new java.net.InetSocketAddress(PORT));
+            synchronized (this) {
+                if (!running) {
+                    socket.close();
+                    return;
+                }
+                serverSocket = socket;
+            }
             Log.i(TAG, "Listening on port " + PORT);
             while (running) {
-                Socket socket = serverSocket.accept();
-                Thread t = new Thread(() -> handle(socket), "cast-conn");
+                Socket conn = socket.accept();
+                Thread t = new Thread(() -> handle(conn), "cast-conn");
                 t.setDaemon(true);
                 t.start();
             }
         } catch (IOException e) {
             if (running) Log.e(TAG, "Server error", e);
+        } finally {
+            try {
+                if (socket != null) socket.close();
+            } catch (IOException ignored) {
+            }
         }
     }
 
