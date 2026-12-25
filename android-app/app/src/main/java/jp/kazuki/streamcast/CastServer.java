@@ -76,9 +76,22 @@ public class CastServer {
     private void serveLoop(int mySession) {
         ServerSocket socket = null;
         try {
-            socket = new ServerSocket();
-            socket.setReuseAddress(true);
-            socket.bind(new java.net.InetSocketAddress(PORT));
+            // A rapid stop/start can race the previous session's socket:
+            // it may still hold the port briefly before its session check
+            // closes it. Retry the bind while this session is current.
+            for (int attempt = 0; ; attempt++) {
+                socket = new ServerSocket();
+                socket.setReuseAddress(true);
+                try {
+                    socket.bind(new java.net.InetSocketAddress(PORT));
+                    break;
+                } catch (java.net.BindException e) {
+                    socket.close();
+                    socket = null;
+                    if (!isCurrentSession(mySession) || attempt >= 50) throw e;
+                    Thread.sleep(100);
+                }
+            }
             synchronized (this) {
                 if (!running || mySession != session) {
                     socket.close();
@@ -94,7 +107,9 @@ public class CastServer {
                 t.start();
             }
         } catch (IOException e) {
-            if (running) Log.e(TAG, "Server error", e);
+            if (isCurrentSession(mySession)) Log.e(TAG, "Server error", e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         } finally {
             try {
                 if (socket != null) socket.close();
