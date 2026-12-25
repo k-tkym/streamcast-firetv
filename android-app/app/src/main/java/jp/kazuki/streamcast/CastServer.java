@@ -28,8 +28,8 @@ public class CastServer {
 
     public interface Handler {
         /** Returns a JSON string to send back with HTTP 200. */
-        String onPlayRequest(JSONObject body) throws Exception;
-        String onStopRequest() throws Exception;
+        String onPlayRequest(JSONObject body, int session) throws Exception;
+        String onStopRequest(int session) throws Exception;
         String onStatusRequest() throws Exception;
     }
 
@@ -40,6 +40,9 @@ public class CastServer {
     private ServerSocket serverSocket;
     private Thread thread;
     private volatile boolean running;
+    // Incremented on every start/stop so requests accepted by a previous
+    // server session can be told apart from the current one.
+    private volatile int session;
 
     public CastServer(Handler handler) {
         this.handler = handler;
@@ -48,13 +51,15 @@ public class CastServer {
     public synchronized void start() {
         if (running) return;
         running = true;
-        thread = new Thread(this::serveLoop, "cast-server");
+        final int mySession = ++session;
+        thread = new Thread(() -> serveLoop(mySession), "cast-server");
         thread.setDaemon(true);
         thread.start();
     }
 
     public synchronized void stop() {
         running = false;
+        session++; // invalidate requests from the session being stopped
         try {
             if (serverSocket != null) serverSocket.close();
         } catch (IOException ignored) {
@@ -63,23 +68,28 @@ public class CastServer {
         thread = null;
     }
 
-    private void serveLoop() {
+        /** True while the given session is the live one. */
+    public boolean isCurrentSession(int s) {
+        return running && s == session;
+    }
+
+    private void serveLoop(int mySession) {
         ServerSocket socket = null;
         try {
             socket = new ServerSocket();
             socket.setReuseAddress(true);
             socket.bind(new java.net.InetSocketAddress(PORT));
             synchronized (this) {
-                if (!running) {
+                if (!running || mySession != session) {
                     socket.close();
                     return;
                 }
                 serverSocket = socket;
             }
             Log.i(TAG, "Listening on port " + PORT);
-            while (running) {
+            while (running && mySession == session) {
                 Socket conn = socket.accept();
-                Thread t = new Thread(() -> handle(conn), "cast-conn");
+                Thread t = new Thread(() -> handle(conn, mySession), "cast-conn");
                 t.setDaemon(true);
                 t.start();
             }
@@ -93,7 +103,7 @@ public class CastServer {
         }
     }
 
-    private void handle(Socket socket) {
+    private void handle(Socket socket, int mySession) {
         try (Socket s = socket) {
             s.setSoTimeout(10000);
             InputStream in = s.getInputStream();
@@ -166,11 +176,11 @@ public class CastServer {
                             respond(s, 405, "{\"ok\":false,\"error\":\"POST only\"}");
                         } else {
                             JSONObject json = body.isEmpty() ? new JSONObject() : new JSONObject(body);
-                            respond(s, 200, handler.onPlayRequest(json));
+                            respond(s, 200, handler.onPlayRequest(json, mySession));
                         }
                         break;
                     case "/stop":
-                        respond(s, 200, handler.onStopRequest());
+                        respond(s, 200, handler.onStopRequest(mySession));
                         break;
                     case "/status":
                         respond(s, 200, handler.onStatusRequest());
