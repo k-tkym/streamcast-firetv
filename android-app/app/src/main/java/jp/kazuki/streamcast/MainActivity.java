@@ -108,9 +108,12 @@ public class MainActivity extends Activity implements CastServer.Handler {
     @Override
     protected void onStop() {
         // Going home / switching apps closes the unauthenticated LAN
-        // server so nothing can send playback requests in the background.
-        // Playback itself is left as-is.
+        // server so nothing can send playback requests in the background,
+        // and stops playback so audio does not keep playing unseen.
+        // Returning to the app shows the waiting screen; a new cast
+        // request is needed to play again.
         if (server != null) server.stop();
+        if (playing) stopOnUi();
         super.onStop();
     }
 
