@@ -4,10 +4,7 @@ import android.app.Activity;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Color;
-import android.graphics.Bitmap;
 import android.graphics.Paint;
-import android.media.MediaMetadataRetriever;
-import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -17,17 +14,18 @@ import android.view.KeyEvent;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
-import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
-import android.widget.Toast;
 
 import androidx.media3.common.C;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MimeTypes;
+import androidx.media3.common.Format;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
 import androidx.media3.common.Timeline;
+import androidx.media3.common.TrackSelectionOverride;
+import androidx.media3.common.Tracks;
 import androidx.media3.exoplayer.DefaultLoadControl;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.ui.PlayerView;
@@ -41,10 +39,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.HashMap;
 import java.util.Locale;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 
 /**
  * StreamCast for Fire TV.
@@ -54,7 +49,8 @@ import java.util.concurrent.Executors;
  *
  * Remote:
  *   LEFT / RIGHT seek -/+10s (hold to accelerate: 30s, then 60s steps)
- *   UP / DOWN    switch quality (when a quality map was provided)
+ *   UP / DOWN    switch quality (quality-map URL switch when a map was
+ *                provided, otherwise fixed-track / auto cycle)
  *   CENTER       pause / resume
  *   MENU / INFO  toggle info overlay + seek bar (auto-hides after 4s)
  *   BACK         hide overlay/seek bar if shown, else stop -> waiting (again to exit)
@@ -75,11 +71,6 @@ public class MainActivity extends Activity implements CastServer.Handler {
     private TextView seekTimeLeft;
     private TextView seekTimeRight;
     private SeekBarView seekBarView;
-    private ImageView seekPreviewView;
-    private FrameLayout seekPreviewFrame;
-    private final ExecutorService previewExecutor = Executors.newSingleThreadExecutor();
-    private int previewGeneration = 0;
-    private long pendingPreviewTargetMs = -1;
     private long seekDisplayOverrideMs = -1;
     private long seekDisplayOverrideUntil = 0;
 
@@ -89,6 +80,10 @@ public class MainActivity extends Activity implements CastServer.Handler {
     private String currentUrl = "";
     private String currentType = "";
     private final LinkedHashMap<String, String> qualityUrls = new LinkedHashMap<>();
+    // Fixed video track for generic (single-URL) streams; "" means auto (ABR).
+    // Key is "widthxheight@bitrate" so it survives track list rebuilds.
+    private String fixedTrackKey = "";
+    private String fixedTrackLabel = "";
     private boolean playing = false;
     private int retryCount = 0;
     private boolean overlayVisible = false;
@@ -106,7 +101,6 @@ public class MainActivity extends Activity implements CastServer.Handler {
 
     @Override
     protected void onDestroy() {
-        previewExecutor.shutdownNow();
         if (server != null) server.stop();
         if (player != null) player.release();
         super.onDestroy();
@@ -182,19 +176,6 @@ public class MainActivity extends Activity implements CastServer.Handler {
         seekBarContainer.setVisibility(View.GONE);
         seekBarContainer.setFocusable(false);
 
-        seekPreviewFrame = new FrameLayout(this);
-        seekPreviewFrame.setVisibility(View.GONE);
-        seekPreviewView = new ImageView(this);
-        seekPreviewView.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        seekPreviewView.setBackgroundColor(Color.BLACK);
-        seekPreviewView.setVisibility(View.GONE);
-        seekPreviewView.setFocusable(false);
-        FrameLayout.LayoutParams previewLp = new FrameLayout.LayoutParams(dp(240), dp(135));
-        seekPreviewView.setLayoutParams(previewLp);
-        seekPreviewFrame.addView(seekPreviewView);
-        seekBarContainer.addView(seekPreviewFrame, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(135)));
-
         LinearLayout seekTimeRow = new LinearLayout(this);
         seekTimeRow.setOrientation(LinearLayout.HORIZONTAL);
         seekTimeLeft = new TextView(this);
@@ -259,10 +240,6 @@ public class MainActivity extends Activity implements CastServer.Handler {
 
     private final Runnable hideSeekBar = () -> {
         seekBarContainer.setVisibility(View.GONE);
-        seekPreviewView.setVisibility(View.GONE);
-        seekPreviewFrame.setVisibility(View.GONE);
-        previewGeneration++;
-        cancelSeekPreview();
         mainHandler.removeCallbacks(updateSeekBar);
     };
 
@@ -274,79 +251,6 @@ public class MainActivity extends Activity implements CastServer.Handler {
         mainHandler.postDelayed(hideSeekBar, 4000);
         mainHandler.removeCallbacks(updateSeekBar);
         mainHandler.post(updateSeekBar);
-    }
-
-    private void cancelSeekPreview() {
-        mainHandler.removeCallbacks(fetchSeekPreview);
-    }
-
-    private final Runnable fetchSeekPreview = () -> {
-        final long targetMs = pendingPreviewTargetMs;
-        final String url = currentUrl;
-        if (targetMs < 0 || url == null || !url.startsWith("http")) return;
-        final int generation = ++previewGeneration;
-        previewExecutor.execute(() -> {
-            Bitmap frame = null;
-            MediaMetadataRetriever retriever = new MediaMetadataRetriever();
-            try {
-                retriever.setDataSource(url, new HashMap<>());
-                if (Build.VERSION.SDK_INT >= 27) {
-                    frame = retriever.getScaledFrameAtTime(
-                            targetMs * 1000L,
-                            MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 320, 180);
-                } else {
-                    frame = retriever.getFrameAtTime(
-                            targetMs * 1000L,
-                            MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
-                }
-            } catch (Exception e) {
-                Log.d(TAG, "Seek preview unavailable: " + e.getMessage());
-            } finally {
-                try { retriever.release(); } catch (Exception ignored) { }
-            }
-            final Bitmap result = frame;
-            if (result == null) return;
-            mainHandler.post(() -> {
-                if (generation != previewGeneration
-                        || seekBarContainer.getVisibility() != View.VISIBLE) return;
-                seekPreviewView.setImageBitmap(result);
-                seekPreviewFrame.setVisibility(View.VISIBLE);
-                seekPreviewView.setVisibility(View.VISIBLE);
-                positionSeekPreview();
-                // Keep the bar up a bit longer so the preview can be seen.
-                mainHandler.removeCallbacks(hideSeekBar);
-                mainHandler.postDelayed(hideSeekBar, 4000);
-            });
-        });
-    };
-
-    /** Debounced (300ms after the last seek key) preview frame fetch, VOD only. */
-    private void scheduleSeekPreview(long targetMs) {
-        if (player == null || player.isCurrentMediaItemLive()) return;
-        pendingPreviewTargetMs = targetMs;
-        seekPreviewView.setVisibility(View.GONE);
-        seekPreviewFrame.setVisibility(View.GONE);
-        mainHandler.removeCallbacks(fetchSeekPreview);
-        mainHandler.postDelayed(fetchSeekPreview, 300);
-    }
-
-    private void positionSeekPreview() {
-        if (seekPreviewView.getVisibility() != View.VISIBLE || player == null) return;
-        long duration = player.getDuration();
-        if (duration <= 0) return;
-        long position = seekDisplayOverrideMs >= 0
-                ? seekDisplayOverrideMs : player.getCurrentPosition();
-        float frac = Math.min(1f, Math.max(0f, (float) position / duration));
-        int containerW = seekBarContainer.getWidth()
-                - seekBarContainer.getPaddingLeft() - seekBarContainer.getPaddingRight();
-        int previewW = dp(240);
-        int x = Math.round(frac * Math.max(0, containerW - previewW));
-        FrameLayout.LayoutParams lp =
-                (FrameLayout.LayoutParams) seekPreviewView.getLayoutParams();
-        if (lp.leftMargin != x) {
-            lp.leftMargin = x;
-            seekPreviewView.setLayoutParams(lp);
-        }
     }
 
     private void refreshSeekBar() {
@@ -383,7 +287,6 @@ public class MainActivity extends Activity implements CastServer.Handler {
             seekTimeLeft.setText(formatTime(position));
             seekTimeRight.setText(duration == C.TIME_UNSET ? "" : formatTime(duration));
         }
-        positionSeekPreview();
     }
 
     /** Non-focusable custom seek bar: track, buffered range, played range, thumb. */
@@ -443,7 +346,13 @@ public class MainActivity extends Activity implements CastServer.Handler {
     private String infoText() {
         StringBuilder sb = new StringBuilder();
         sb.append(currentTitle.isEmpty() ? "(タイトルなし)" : currentTitle);
-        if (!currentQuality.isEmpty()) sb.append("\n画質: ").append(qualityLabel(currentQuality));
+        if (!currentQuality.isEmpty()) {
+            sb.append("\n画質: ").append(qualityLabel(currentQuality));
+        } else if (!fixedTrackLabel.isEmpty()) {
+            sb.append("\n画質: ").append(fixedTrackLabel).append("（固定）");
+        } else {
+            sb.append("\n画質: 自動");
+        }
         if (!currentType.isEmpty()) sb.append("\n形式: ").append(currentType.toUpperCase(Locale.US));
         if (player != null && player.getVideoFormat() != null) {
             sb.append("\n解像度: ")
@@ -454,7 +363,7 @@ public class MainActivity extends Activity implements CastServer.Handler {
             }
         }
         sb.append("\n◀▶ シーク（長押しで加速）　早送りキー/▶長押し LIVEに戻る");
-        if (!qualityUrls.isEmpty()) sb.append("\n▲▼ 画質切替");
+        sb.append("\n▲▼ 画質切替");
         sb.append("　● 一時停止/再開　戻る 表示を消す/停止");
         return sb.toString();
     }
@@ -544,6 +453,7 @@ public class MainActivity extends Activity implements CastServer.Handler {
         currentTitle = title == null ? "" : title;
         qualityUrls.clear();
         if (urls != null) qualityUrls.putAll(urls);
+        resetFixedTrack();
         retryCount = 0;
         playing = true;
 
@@ -573,6 +483,7 @@ public class MainActivity extends Activity implements CastServer.Handler {
         currentUrl = "";
         currentType = "";
         qualityUrls.clear();
+        resetFixedTrack();
         if (player != null) {
             player.stop();
             player.clearMediaItems();
@@ -585,19 +496,127 @@ public class MainActivity extends Activity implements CastServer.Handler {
     }
 
     private void switchQuality(int direction) {
-        if (qualityUrls.size() < 2) {
-            Toast.makeText(this, "画質切替はこの配信では使えません", Toast.LENGTH_SHORT).show();
+        // A provided quality map (plugin mode) keeps the URL-switch behavior.
+        if (qualityUrls.size() >= 2) {
+            List<String> keys = new ArrayList<>(qualityUrls.keySet());
+            int idx = keys.indexOf(currentQuality);
+            int next = (idx + direction + keys.size()) % keys.size();
+            currentQuality = keys.get(next);
+            currentUrl = qualityUrls.get(currentQuality);
+            currentType = inferType(currentUrl);
+            resetFixedTrack();
+            retryCount = 0;
+            startPlayback(currentUrl, currentType);
+            showOverlay("画質: " + qualityLabel(currentQuality), false);
             return;
         }
-        List<String> keys = new ArrayList<>(qualityUrls.keySet());
-        int idx = keys.indexOf(currentQuality);
-        int next = (idx + direction + keys.size()) % keys.size();
-        currentQuality = keys.get(next);
-        currentUrl = qualityUrls.get(currentQuality);
-        currentType = inferType(currentUrl);
-        retryCount = 0;
-        startPlayback(currentUrl, currentType);
-        showOverlay("画質: " + qualityLabel(currentQuality), false);
+        switchTrackQuality(direction);
+    }
+
+    // ---------------------------------------------------- Track quality
+    // For generic single-URL streams (master playlist / mpd), cycle
+    // auto (ABR) -> highest -> ... -> lowest -> auto by fixing the
+    // video track via TrackSelectionParameters overrides.
+
+    private static class VideoTrack {
+        final Tracks.Group group;
+        final int index;
+        final Format format;
+        final String key;
+        final String label;
+
+        VideoTrack(Tracks.Group group, int index, Format format) {
+            this.group = group;
+            this.index = index;
+            this.format = format;
+            this.key = format.width + "x" + format.height + "@" + format.bitrate;
+            this.label = trackLabel(format);
+        }
+    }
+
+    private static String trackLabel(Format format) {
+        StringBuilder sb = new StringBuilder();
+        if (format.height > 0) {
+            sb.append(format.height).append("p");
+        } else if (format.width > 0) {
+            sb.append(format.width).append("x").append(format.height);
+        }
+        if (format.bitrate > 0) {
+            if (sb.length() > 0) sb.append("・");
+            sb.append(String.format(Locale.US, "%.1fMbps", format.bitrate / 1_000_000f));
+        }
+        return sb.length() > 0 ? sb.toString() : "不明";
+    }
+
+    /** Supported video tracks, highest quality first, duplicates removed. */
+    private List<VideoTrack> videoTracks() {
+        List<VideoTrack> result = new ArrayList<>();
+        if (player == null) return result;
+        for (Tracks.Group group : player.getCurrentTracks().getGroups()) {
+            if (group.getType() != C.TRACK_TYPE_VIDEO) continue;
+            for (int i = 0; i < group.length; i++) {
+                if (!group.isTrackSupported(i)) continue;
+                VideoTrack track = new VideoTrack(group, i, group.getTrackFormat(i));
+                boolean duplicate = false;
+                for (VideoTrack existing : result) {
+                    if (existing.key.equals(track.key)) { duplicate = true; break; }
+                }
+                if (!duplicate) result.add(track);
+            }
+        }
+        Collections.sort(result, (a, b) -> {
+            int byHeight = Integer.compare(b.format.height, a.format.height);
+            if (byHeight != 0) return byHeight;
+            int byWidth = Integer.compare(b.format.width, a.format.width);
+            if (byWidth != 0) return byWidth;
+            return Integer.compare(b.format.bitrate, a.format.bitrate);
+        });
+        return result;
+    }
+
+    private void switchTrackQuality(int direction) {
+        List<VideoTrack> tracks = videoTracks();
+        if (tracks.isEmpty()) {
+            showOverlay("画質情報を取得中です", false);
+            return;
+        }
+        if (tracks.size() == 1) {
+            showOverlay("画質は1種類だけです（" + tracks.get(0).label + "）", false);
+            return;
+        }
+        // Cycle positions: 0 = auto, 1..n = tracks highest..lowest.
+        int current = 0;
+        for (int i = 0; i < tracks.size(); i++) {
+            if (tracks.get(i).key.equals(fixedTrackKey)) { current = i + 1; break; }
+        }
+        int cycle = tracks.size() + 1;
+        int next = (current + direction + cycle) % cycle;
+        if (next == 0) {
+            resetFixedTrack();
+            showOverlay("画質: 自動", false);
+        } else {
+            VideoTrack track = tracks.get(next - 1);
+            fixedTrackKey = track.key;
+            fixedTrackLabel = track.label;
+            player.setTrackSelectionParameters(
+                    player.getTrackSelectionParameters().buildUpon()
+                            .setOverrideForType(new TrackSelectionOverride(
+                                    track.group.getMediaTrackGroup(), track.index))
+                            .build());
+            showOverlay("画質: " + track.label + "（固定）", false);
+        }
+    }
+
+    /** Clear any fixed video track, back to auto (ABR). */
+    private void resetFixedTrack() {
+        fixedTrackKey = "";
+        fixedTrackLabel = "";
+        if (player != null) {
+            player.setTrackSelectionParameters(
+                    player.getTrackSelectionParameters().buildUpon()
+                            .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+                            .build());
+        }
     }
 
     private Timeline.Window currentWindow() {
@@ -640,7 +659,6 @@ public class MainActivity extends Activity implements CastServer.Handler {
         seekDisplayOverrideMs = target;
         seekDisplayOverrideUntil = System.currentTimeMillis() + 3000;
         showSeekBar();
-        scheduleSeekPreview(target);
         String arrow = direction < 0 ? "◀◀" : "▶▶";
         String pos;
         if (live) {
@@ -786,7 +804,8 @@ public class MainActivity extends Activity implements CastServer.Handler {
         o.put("ok", true);
         o.put("playing", playing);
         o.put("title", currentTitle);
-        o.put("quality", currentQuality);
+        o.put("quality", !currentQuality.isEmpty() ? currentQuality
+                : (!fixedTrackLabel.isEmpty() ? fixedTrackLabel : "auto"));
         o.put("type", currentType);
         return o.toString();
     }
