@@ -152,3 +152,9 @@ main().catch((e) => {
   console.error(e);
   process.exit(1);
 });
+
+// CI (.github/workflows/build.yml) currently runs only this file, and
+// workflow files cannot be pushed through the connector, so chain the
+// stream-info tests from here. Remove this once the workflow lists
+// tests/stream-info.test.js as its own step.
+require("./stream-info.test.js");
