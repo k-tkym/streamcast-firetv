@@ -5,6 +5,9 @@ import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.text.TextUtils;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -47,13 +50,16 @@ import java.util.Locale;
  * Waits for a stream URL from the Chrome extension over the LAN
  * (see CastServer) and plays it fullscreen, video only.
  *
- * Remote:
- *   LEFT / RIGHT seek -/+10s (hold to accelerate: 30s, then 60s steps)
- *   UP / DOWN    switch quality (quality-map URL switch when a map was
- *                provided, otherwise fixed-track / auto cycle)
- *   CENTER       pause / resume
- *   MENU / INFO  toggle info overlay + seek bar (auto-hides after 4s)
- *   BACK         hide overlay/seek bar if shown, else stop -> waiting (again to exit)
+ * Remote (any key shows the bottom panel; it auto-hides after 4s):
+ *   LEFT / RIGHT seek -/+10s (hold to accelerate: 30s, then 60s steps);
+ *                on the settings row, move the button selection instead
+ *   REWIND / FF  seek -/+10s (hold FF in live to return to the live edge)
+ *   UP / DOWN    move between the seek row and the settings row
+ *                (play/pause, quality, speed, LIVE buttons)
+ *   CENTER       pause / resume; on the settings row, activate the
+ *                selected button (quality and speed cycle on each press)
+ *   MENU / INFO  open the panel focused on the settings row (quality)
+ *   BACK         hide the panel if shown, else stop -> waiting (again to exit)
  */
 public class MainActivity extends Activity implements CastServer.Handler {
 
@@ -67,10 +73,27 @@ public class MainActivity extends Activity implements CastServer.Handler {
     private LinearLayout waitingView;
     private TextView waitingStatus;
     private TextView overlayView;
-    private LinearLayout seekBarContainer;
+    private LinearLayout panelContainer;
+    private TextView panelTitle;
+    private TextView panelMessage;
     private TextView seekTimeLeft;
     private TextView seekTimeRight;
     private SeekBarView seekBarView;
+    private final TextView[] panelButtons = new TextView[4];
+    private boolean panelVisible = false;
+    private boolean settingsRowFocused = false;
+    private int selectedButton = BTN_PLAY;
+    private String panelMessageText = "";
+    private long panelMessageUntil = 0;
+
+    private static final int BTN_PLAY = 0;
+    private static final int BTN_QUALITY = 1;
+    private static final int BTN_SPEED = 2;
+    private static final int BTN_LIVE = 3;
+    private static final float[] SPEEDS = {0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f};
+    private static final String[] SPEED_LABELS =
+            {"0.5x", "0.75x", "1.0x", "1.25x", "1.5x", "1.75x", "2.0x"};
+    private int speedIndex = 2; // 1.0x
     private long seekDisplayOverrideMs = -1;
     private long seekDisplayOverrideUntil = 0;
 
@@ -84,6 +107,7 @@ public class MainActivity extends Activity implements CastServer.Handler {
     // Key is "widthxheight@bitrate" so it survives track list rebuilds.
     private String fixedTrackKey = "";
     private String fixedTrackLabel = "";
+    private String fixedTrackShortLabel = "";
     private boolean playing = false;
     private volatile boolean foreground = false;
     private int retryCount = 0;
@@ -190,40 +214,78 @@ public class MainActivity extends Activity implements CastServer.Handler {
         lp.setMargins(32, 32, 0, 0);
         root.addView(overlayView, lp);
 
-        seekBarContainer = new LinearLayout(this);
-        seekBarContainer.setOrientation(LinearLayout.VERTICAL);
-        seekBarContainer.setBackgroundColor(Color.argb(160, 0, 0, 0));
-        seekBarContainer.setPadding(48, 20, 48, 24);
-        seekBarContainer.setVisibility(View.GONE);
-        seekBarContainer.setFocusable(false);
+        panelContainer = new LinearLayout(this);
+        panelContainer.setOrientation(LinearLayout.VERTICAL);
+        panelContainer.setBackgroundColor(Color.argb(170, 0, 0, 0));
+        panelContainer.setPadding(dp(24), dp(14), dp(24), dp(16));
+        panelContainer.setVisibility(View.GONE);
+        panelContainer.setFocusable(false);
+
+        LinearLayout titleRow = new LinearLayout(this);
+        titleRow.setOrientation(LinearLayout.HORIZONTAL);
+        panelTitle = new TextView(this);
+        panelTitle.setTextColor(Color.WHITE);
+        panelTitle.setTextSize(20);
+        panelTitle.setSingleLine(true);
+        panelTitle.setEllipsize(TextUtils.TruncateAt.END);
+        titleRow.addView(panelTitle, new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        panelMessage = new TextView(this);
+        panelMessage.setTextColor(Color.rgb(0x8E, 0xC8, 0xFF));
+        panelMessage.setTextSize(18);
+        panelMessage.setGravity(Gravity.END);
+        titleRow.addView(panelMessage, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT));
+        panelContainer.addView(titleRow);
 
         LinearLayout seekTimeRow = new LinearLayout(this);
         seekTimeRow.setOrientation(LinearLayout.HORIZONTAL);
+        seekTimeRow.setPadding(0, dp(6), 0, 0);
         seekTimeLeft = new TextView(this);
         seekTimeLeft.setTextColor(Color.WHITE);
-        seekTimeLeft.setTextSize(20);
+        seekTimeLeft.setTextSize(18);
         seekTimeRight = new TextView(this);
         seekTimeRight.setTextColor(Color.LTGRAY);
-        seekTimeRight.setTextSize(20);
+        seekTimeRight.setTextSize(18);
         seekTimeRight.setGravity(Gravity.END);
         seekTimeRow.addView(seekTimeLeft, new LinearLayout.LayoutParams(
                 0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         seekTimeRow.addView(seekTimeRight, new LinearLayout.LayoutParams(
                 0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        seekBarContainer.addView(seekTimeRow);
+        panelContainer.addView(seekTimeRow);
 
         seekBarView = new SeekBarView(this);
         seekBarView.setFocusable(false);
         LinearLayout.LayoutParams barLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(28));
-        barLp.topMargin = dp(8);
-        seekBarContainer.addView(seekBarView, barLp);
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(24));
+        barLp.topMargin = dp(4);
+        panelContainer.addView(seekBarView, barLp);
 
-        FrameLayout.LayoutParams seekLp = new FrameLayout.LayoutParams(
+        LinearLayout buttonRow = new LinearLayout(this);
+        buttonRow.setOrientation(LinearLayout.HORIZONTAL);
+        buttonRow.setPadding(0, dp(10), 0, 0);
+        for (int i = 0; i < panelButtons.length; i++) {
+            TextView button = new TextView(this);
+            button.setTextSize(18);
+            button.setGravity(Gravity.CENTER);
+            button.setSingleLine(true);
+            button.setPadding(dp(16), dp(8), dp(16), dp(8));
+            button.setFocusable(false);
+            LinearLayout.LayoutParams btnLp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT);
+            if (i > 0) btnLp.leftMargin = dp(12);
+            buttonRow.addView(button, btnLp);
+            panelButtons[i] = button;
+        }
+        panelContainer.addView(buttonRow);
+
+        FrameLayout.LayoutParams panelLp = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT);
-        seekLp.gravity = Gravity.BOTTOM;
-        seekLp.setMargins(48, 0, 48, 48);
-        root.addView(seekBarContainer, seekLp);
+        panelLp.gravity = Gravity.BOTTOM;
+        panelLp.setMargins(dp(24), 0, dp(24), dp(24));
+        root.addView(panelContainer, panelLp);
 
         setContentView(root);
     }
@@ -249,33 +311,48 @@ public class MainActivity extends Activity implements CastServer.Handler {
         return Math.round(value * getResources().getDisplayMetrics().density);
     }
 
-    private final Runnable updateSeekBar = new Runnable() {
+    private final Runnable updatePanel = new Runnable() {
         @Override
         public void run() {
-            refreshSeekBar();
-            if (seekBarContainer.getVisibility() == View.VISIBLE) {
+            refreshPanel();
+            if (panelVisible) {
                 mainHandler.postDelayed(this, 250);
             }
         }
     };
 
-    private final Runnable hideSeekBar = () -> {
-        seekBarContainer.setVisibility(View.GONE);
-        mainHandler.removeCallbacks(updateSeekBar);
+    private final Runnable hidePanel = () -> {
+        panelVisible = false;
+        panelContainer.setVisibility(View.GONE);
+        mainHandler.removeCallbacks(updatePanel);
     };
 
-    /** Show the bottom seek bar (or a plain LIVE label when not seekable). */
-    private void showSeekBar() {
+    /** Show the bottom panel and (re)start its 4s auto-hide timer. */
+    private void showPanel() {
         if (!playing || player == null) return;
-        seekBarContainer.setVisibility(View.VISIBLE);
-        mainHandler.removeCallbacks(hideSeekBar);
-        mainHandler.postDelayed(hideSeekBar, 4000);
-        mainHandler.removeCallbacks(updateSeekBar);
-        mainHandler.post(updateSeekBar);
+        panelVisible = true;
+        panelContainer.setVisibility(View.VISIBLE);
+        mainHandler.removeCallbacks(hidePanel);
+        mainHandler.postDelayed(hidePanel, 4000);
+        mainHandler.removeCallbacks(updatePanel);
+        mainHandler.post(updatePanel);
     }
 
-    private void refreshSeekBar() {
+    private void showPanelMessage(String text) {
+        panelMessageText = text;
+        panelMessageUntil = System.currentTimeMillis() + 4000;
+        showPanel();
+    }
+
+    private void refreshPanel() {
         if (player == null) return;
+        panelTitle.setText(currentTitle.isEmpty() ? "(タイトルなし)" : currentTitle);
+        panelMessage.setText(System.currentTimeMillis() < panelMessageUntil
+                ? panelMessageText : "");
+        seekBarView.setRowFocused(!settingsRowFocused);
+        seekTimeLeft.setTypeface(null,
+                settingsRowFocused ? Typeface.NORMAL : Typeface.BOLD);
+
         boolean live = player.isCurrentMediaItemLive();
         Timeline.Window window = currentWindow();
         if (live && seekNotPossible(window)) {
@@ -283,31 +360,95 @@ public class MainActivity extends Activity implements CastServer.Handler {
             seekTimeLeft.setText("● LIVE");
             seekTimeLeft.setTextColor(Color.rgb(0xFF, 0x52, 0x52));
             seekTimeRight.setText("");
-            return;
-        }
-        seekBarView.setVisibility(View.VISIBLE);
-        seekTimeLeft.setTextColor(Color.WHITE);
-        long duration = player.getDuration();
-        long position = player.getCurrentPosition();
-        // While a seek is settling, keep the thumb at the requested target
-        // so repeated seeks show the destination immediately.
-        if (seekDisplayOverrideMs >= 0
-                && System.currentTimeMillis() < seekDisplayOverrideUntil
-                && Math.abs(position - seekDisplayOverrideMs) > 2000) {
-            position = seekDisplayOverrideMs;
         } else {
-            seekDisplayOverrideMs = -1;
+            seekBarView.setVisibility(View.VISIBLE);
+            seekTimeLeft.setTextColor(Color.WHITE);
+            long duration = player.getDuration();
+            long position = player.getCurrentPosition();
+            // While a seek is settling, keep the thumb at the requested target
+            // so repeated seeks show the destination immediately.
+            if (seekDisplayOverrideMs >= 0
+                    && System.currentTimeMillis() < seekDisplayOverrideUntil
+                    && Math.abs(position - seekDisplayOverrideMs) > 2000) {
+                position = seekDisplayOverrideMs;
+            } else {
+                seekDisplayOverrideMs = -1;
+            }
+            long buffered = Math.max(position, player.getBufferedPosition());
+            seekBarView.setProgress(position, buffered, duration);
+            if (live) {
+                long lag = duration == C.TIME_UNSET ? 0 : Math.max(0, duration - position);
+                seekTimeLeft.setText(lag < 5000 ? "● LIVE" : "● LIVE -" + formatTime(lag));
+                seekTimeRight.setText(duration == C.TIME_UNSET ? "" : "LIVE");
+            } else {
+                seekTimeLeft.setText(formatTime(position));
+                seekTimeRight.setText(duration == C.TIME_UNSET ? "" : formatTime(duration));
+            }
         }
-        long buffered = Math.max(position, player.getBufferedPosition());
-        seekBarView.setProgress(position, buffered, duration);
-        if (live) {
-            long lag = duration == C.TIME_UNSET ? 0 : Math.max(0, duration - position);
-            seekTimeLeft.setText(lag < 5000 ? "● LIVE" : "● LIVE -" + formatTime(lag));
-            seekTimeRight.setText(duration == C.TIME_UNSET ? "" : "LIVE");
-        } else {
-            seekTimeLeft.setText(formatTime(position));
-            seekTimeRight.setText(duration == C.TIME_UNSET ? "" : formatTime(duration));
+        refreshButtons(live);
+    }
+
+    private void refreshButtons(boolean live) {
+        panelButtons[BTN_PLAY].setText(player.isPlaying() ? "⏸ 一時停止" : "▶ 再生");
+        panelButtons[BTN_QUALITY].setText(qualityButtonText());
+        panelButtons[BTN_SPEED].setText("速度 " + SPEED_LABELS[speedIndex]);
+        panelButtons[BTN_LIVE].setText("● LIVE");
+        for (int i = 0; i < panelButtons.length; i++) {
+            boolean enabled = i == BTN_PLAY || i == BTN_QUALITY
+                    || (i == BTN_SPEED && !live) || (i == BTN_LIVE && live);
+            boolean selected = settingsRowFocused && i == selectedButton;
+            GradientDrawable bg = new GradientDrawable();
+            bg.setCornerRadius(dp(8));
+            if (selected) {
+                bg.setColor(enabled ? Color.WHITE : Color.rgb(0x9E, 0x9E, 0x9E));
+                panelButtons[i].setTextColor(
+                        enabled ? Color.BLACK : Color.rgb(0x42, 0x42, 0x42));
+            } else {
+                bg.setColor(Color.argb(enabled ? 70 : 30, 255, 255, 255));
+                panelButtons[i].setTextColor(
+                        enabled ? Color.WHITE : Color.rgb(0x75, 0x75, 0x75));
+            }
+            panelButtons[i].setBackground(bg);
         }
+    }
+
+    /** Short resolution label like "1080p" (no bitrate). */
+    private static String shortLabel(Format format) {
+        if (format == null) return "";
+        if (format.height > 0) return format.height + "p";
+        if (format.width > 0) return format.width + "x" + format.height;
+        return "";
+    }
+
+    private String actualResolutionLabel() {
+        return player == null ? "" : shortLabel(player.getVideoFormat());
+    }
+
+    /**
+     * Quality button label: always shows the current resolution.
+     * Auto (ABR) shows the actual resolution, a fixed quality is marked
+     * 固定, and a single available quality is marked のみ.
+     */
+    private String qualityButtonText() {
+        String actual = actualResolutionLabel();
+        if (!qualityUrls.isEmpty()) {
+            // Plugin quality-map mode: URL switching between named qualities.
+            if (qualityUrls.size() == 1) {
+                if ("abr".equals(currentQuality)) {
+                    return "画質 " + (actual.isEmpty() ? "自動のみ" : actual + "・自動");
+                }
+                return "画質 " + qualityLabel(currentQuality) + "のみ";
+            }
+            if ("abr".equals(currentQuality)) {
+                return "画質 " + (actual.isEmpty() ? "自動" : actual + "・自動");
+            }
+            return "画質 " + qualityLabel(currentQuality) + "・固定";
+        }
+        List<VideoTrack> tracks = videoTracks();
+        if (tracks.isEmpty()) return "画質 取得中";
+        if (tracks.size() == 1) return "画質 " + shortLabel(tracks.get(0).format) + "のみ";
+        if (!fixedTrackKey.isEmpty()) return "画質 " + fixedTrackShortLabel + "・固定";
+        return "画質 " + (actual.isEmpty() ? "自動" : actual + "・自動");
     }
 
     /** Non-focusable custom seek bar: track, buffered range, played range, thumb. */
@@ -316,6 +457,14 @@ public class MainActivity extends Activity implements CastServer.Handler {
         private long positionMs;
         private long bufferedMs;
         private long durationMs = C.TIME_UNSET;
+        private boolean rowFocused = true;
+
+        void setRowFocused(boolean focused) {
+            if (rowFocused != focused) {
+                rowFocused = focused;
+                invalidate();
+            }
+        }
 
         SeekBarView(Context context) {
             super(context);
@@ -335,7 +484,7 @@ public class MainActivity extends Activity implements CastServer.Handler {
             float w = getWidth();
             float cy = getHeight() / 2f;
             float trackH = Math.max(4f, getHeight() * 0.18f);
-            float thumbR = getHeight() * 0.38f;
+            float thumbR = getHeight() * (rowFocused ? 0.42f : 0.30f);
             float left = thumbR;
             float right = w - thumbR;
             float span = Math.max(1f, right - left);
@@ -364,34 +513,9 @@ public class MainActivity extends Activity implements CastServer.Handler {
         }
     }
 
-    private String infoText() {
-        StringBuilder sb = new StringBuilder();
-        sb.append(currentTitle.isEmpty() ? "(タイトルなし)" : currentTitle);
-        if (!currentQuality.isEmpty()) {
-            sb.append("\n画質: ").append(qualityLabel(currentQuality));
-        } else if (!fixedTrackLabel.isEmpty()) {
-            sb.append("\n画質: ").append(fixedTrackLabel).append("（固定）");
-        } else {
-            sb.append("\n画質: 自動");
-        }
-        if (!currentType.isEmpty()) sb.append("\n形式: ").append(currentType.toUpperCase(Locale.US));
-        if (player != null && player.getVideoFormat() != null) {
-            sb.append("\n解像度: ")
-                    .append(player.getVideoFormat().width).append("x")
-                    .append(player.getVideoFormat().height);
-            if (player.getVideoFormat().bitrate > 0) {
-                sb.append(" / ").append(player.getVideoFormat().bitrate / 1000).append(" kbps");
-            }
-        }
-        sb.append("\n◀▶ シーク（長押しで加速）　早送りキー/▶長押し LIVEに戻る");
-        sb.append("\n▲▼ 画質切替");
-        sb.append("　● 一時停止/再開　戻る 表示を消す/停止");
-        return sb.toString();
-    }
-
     private static String qualityLabel(String q) {
         switch (q) {
-            case "abr": return "自動 (ABR)";
+            case "abr": return "自動";
             case "1080": return "1080p";
             case "360": return "360p";
             case "144": return "144p";
@@ -490,10 +614,16 @@ public class MainActivity extends Activity implements CastServer.Handler {
             currentType = (type == null || type.isEmpty()) ? inferType(singleUrl) : type;
         }
 
+        // New playback always starts at normal speed, seek row focused.
+        speedIndex = 2;
+        if (player != null) player.setPlaybackSpeed(1.0f);
+        settingsRowFocused = false;
+        selectedButton = BTN_PLAY;
+        panelMessageText = "";
         waitingView.setVisibility(View.GONE);
         playerView.setVisibility(View.VISIBLE);
         startPlayback(currentUrl, currentType);
-        showOverlay(infoText(), false);
+        showPanel();
         updateWaitingScreen();
     }
 
@@ -512,7 +642,7 @@ public class MainActivity extends Activity implements CastServer.Handler {
         playerView.setVisibility(View.GONE);
         waitingView.setVisibility(View.VISIBLE);
         hideOverlay.run();
-        hideSeekBar.run();
+        hidePanel.run();
         updateWaitingScreen();
     }
 
@@ -528,7 +658,7 @@ public class MainActivity extends Activity implements CastServer.Handler {
             resetFixedTrack();
             retryCount = 0;
             startPlayback(currentUrl, currentType);
-            showOverlay("画質: " + qualityLabel(currentQuality), false);
+            showPanel();
             return;
         }
         switchTrackQuality(direction);
@@ -597,14 +727,9 @@ public class MainActivity extends Activity implements CastServer.Handler {
 
     private void switchTrackQuality(int direction) {
         List<VideoTrack> tracks = videoTracks();
-        if (tracks.isEmpty()) {
-            showOverlay("画質情報を取得中です", false);
-            return;
-        }
-        if (tracks.size() == 1) {
-            showOverlay("画質は1種類だけです（" + tracks.get(0).label + "）", false);
-            return;
-        }
+        // Nothing to cycle through; the button label already says so
+        // (取得中 / 〜のみ), so pressing it is a silent no-op.
+        if (tracks.size() <= 1) return;
         // Cycle positions: 0 = auto, 1..n = tracks highest..lowest.
         int current = 0;
         for (int i = 0; i < tracks.size(); i++) {
@@ -614,24 +739,25 @@ public class MainActivity extends Activity implements CastServer.Handler {
         int next = (current + direction + cycle) % cycle;
         if (next == 0) {
             resetFixedTrack();
-            showOverlay("画質: 自動", false);
         } else {
             VideoTrack track = tracks.get(next - 1);
             fixedTrackKey = track.key;
             fixedTrackLabel = track.label;
+            fixedTrackShortLabel = shortLabel(track.format);
             player.setTrackSelectionParameters(
                     player.getTrackSelectionParameters().buildUpon()
                             .setOverrideForType(new TrackSelectionOverride(
                                     track.group.getMediaTrackGroup(), track.index))
                             .build());
-            showOverlay("画質: " + track.label + "（固定）", false);
         }
+        showPanel();
     }
 
     /** Clear any fixed video track, back to auto (ABR). */
     private void resetFixedTrack() {
         fixedTrackKey = "";
         fixedTrackLabel = "";
+        fixedTrackShortLabel = "";
         if (player != null) {
             player.setTrackSelectionParameters(
                     player.getTrackSelectionParameters().buildUpon()
@@ -667,8 +793,7 @@ public class MainActivity extends Activity implements CastServer.Handler {
         }
         Timeline.Window window = currentWindow();
         if (seekNotPossible(window)) {
-            showOverlay("この配信はシークできません", false);
-            showSeekBar();
+            showPanelMessage("シークできません");
             return;
         }
         long stepSec = repeatCount == 0 ? 10 : (repeatCount < 5 ? 30 : 60);
@@ -679,17 +804,7 @@ public class MainActivity extends Activity implements CastServer.Handler {
         player.seekTo(target);
         seekDisplayOverrideMs = target;
         seekDisplayOverrideUntil = System.currentTimeMillis() + 3000;
-        showSeekBar();
-        String arrow = direction < 0 ? "◀◀" : "▶▶";
-        String pos;
-        if (live) {
-            long lag = duration == C.TIME_UNSET ? 0 : Math.max(0, duration - target);
-            pos = lag < 5000 ? "LIVE" : "LIVE -" + formatTime(lag);
-        } else {
-            pos = formatTime(target);
-            if (duration != C.TIME_UNSET) pos += " / " + formatTime(duration);
-        }
-        showOverlay(pos + "　" + arrow + stepSec + "秒", false);
+        showPanelMessage((direction < 0 ? "◀◀ " : "▶▶ ") + stepSec + "秒");
     }
 
     private void returnToLive() {
@@ -701,8 +816,7 @@ public class MainActivity extends Activity implements CastServer.Handler {
         player.seekToDefaultPosition();
         player.play();
         seekDisplayOverrideMs = -1;
-        showOverlay("LIVEに戻りました", false);
-        showSeekBar();
+        showPanelMessage("LIVEに戻りました");
     }
 
     private static String formatTime(long ms) {
@@ -716,65 +830,111 @@ public class MainActivity extends Activity implements CastServer.Handler {
 
     // -------------------------------------------------------- Remote keys
 
+    private void togglePlayPause() {
+        if (player == null) return;
+        if (player.isPlaying()) {
+            player.pause();
+        } else {
+            player.play();
+        }
+        showPanel();
+    }
+
+    private void activateSelectedButton() {
+        switch (selectedButton) {
+            case BTN_PLAY:
+                togglePlayPause();
+                break;
+            case BTN_QUALITY:
+                // Cycle: auto -> highest -> ... -> lowest -> auto
+                // (quality-map mode cycles its named qualities in order).
+                switchQuality(1);
+                showPanel();
+                break;
+            case BTN_SPEED:
+                // VOD only; greyed out and inert during live.
+                if (!player.isCurrentMediaItemLive()) {
+                    speedIndex = (speedIndex + 1) % SPEEDS.length;
+                    player.setPlaybackSpeed(SPEEDS[speedIndex]);
+                }
+                showPanel();
+                break;
+            case BTN_LIVE:
+                if (player.isCurrentMediaItemLive()) {
+                    returnToLive();
+                } else {
+                    showPanel();
+                }
+                break;
+        }
+    }
+
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
+        if (!playing || player == null) return super.onKeyDown(keyCode, event);
         switch (keyCode) {
             case KeyEvent.KEYCODE_DPAD_LEFT:
-            case KeyEvent.KEYCODE_MEDIA_REWIND:
-                if (playing) { seekBy(-1, event.getRepeatCount()); return true; }
-                break;
+                if (panelVisible && settingsRowFocused) {
+                    selectedButton = (selectedButton + panelButtons.length - 1)
+                            % panelButtons.length;
+                    showPanel();
+                } else {
+                    seekBy(-1, event.getRepeatCount());
+                }
+                return true;
             case KeyEvent.KEYCODE_DPAD_RIGHT:
-                if (playing) { seekBy(1, event.getRepeatCount()); return true; }
-                break;
+                if (panelVisible && settingsRowFocused) {
+                    selectedButton = (selectedButton + 1) % panelButtons.length;
+                    showPanel();
+                } else {
+                    seekBy(1, event.getRepeatCount());
+                }
+                return true;
+            case KeyEvent.KEYCODE_MEDIA_REWIND:
+                seekBy(-1, event.getRepeatCount());
+                return true;
             case KeyEvent.KEYCODE_MEDIA_FAST_FORWARD:
-                if (playing) { returnToLive(); return true; }
-                break;
+                // Single press seeks +10s; holding in live returns to
+                // the live edge (handled inside seekBy).
+                seekBy(1, event.getRepeatCount());
+                return true;
             case KeyEvent.KEYCODE_DPAD_UP:
-                if (playing) { switchQuality(-1); return true; }
-                break;
+                settingsRowFocused = false;
+                showPanel();
+                return true;
             case KeyEvent.KEYCODE_DPAD_DOWN:
-                if (playing) { switchQuality(1); return true; }
-                break;
+                settingsRowFocused = true;
+                showPanel();
+                return true;
             case KeyEvent.KEYCODE_DPAD_CENTER:
             case KeyEvent.KEYCODE_ENTER:
-            case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
-                if (playing && player != null) {
-                    if (player.isPlaying()) {
-                        player.pause();
-                        showOverlay("一時停止中", false);
+                if (event.getRepeatCount() == 0) {
+                    if (panelVisible && settingsRowFocused) {
+                        activateSelectedButton();
                     } else {
-                        player.play();
-                        showOverlay("再生中", false);
+                        togglePlayPause();
                     }
-                    showSeekBar();
-                    return true;
                 }
-                break;
+                return true;
+            case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
+                if (event.getRepeatCount() == 0) togglePlayPause();
+                return true;
             case KeyEvent.KEYCODE_MENU:
             case KeyEvent.KEYCODE_INFO:
-                if (playing) {
-                    if (overlayVisible) {
-                        hideOverlay.run();
-                        hideSeekBar.run();
-                    } else {
-                        showOverlay(infoText(), true);
-                        showSeekBar();
-                    }
-                    return true;
-                }
-                break;
+                // Like subtitle settings on other players: straight to
+                // the settings row, quality button selected.
+                settingsRowFocused = true;
+                selectedButton = BTN_QUALITY;
+                showPanel();
+                return true;
             case KeyEvent.KEYCODE_BACK:
-                if (playing) {
-                    if (overlayVisible
-                            || seekBarContainer.getVisibility() == View.VISIBLE) {
-                        hideOverlay.run();
-                        hideSeekBar.run();
-                    } else {
-                        stopOnUi();
-                    }
-                    return true;
+                if (panelVisible || overlayVisible) {
+                    hideOverlay.run();
+                    hidePanel.run();
+                } else {
+                    stopOnUi();
                 }
-                break;
+                return true;
         }
         return super.onKeyDown(keyCode, event);
     }
