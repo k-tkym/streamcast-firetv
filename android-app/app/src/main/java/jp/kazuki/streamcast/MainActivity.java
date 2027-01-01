@@ -323,6 +323,10 @@ public class MainActivity extends Activity implements CastServer.Handler {
 
     private final Runnable hidePanel = () -> {
         panelVisible = false;
+        // Always reopen on the seek row: otherwise a MENU-opened panel
+        // that auto-hid would turn later LEFT/RIGHT presses (including
+        // held-key repeats) into button navigation instead of seeking.
+        settingsRowFocused = false;
         panelContainer.setVisibility(View.GONE);
         mainHandler.removeCallbacks(updatePanel);
     };
@@ -388,14 +392,29 @@ public class MainActivity extends Activity implements CastServer.Handler {
         refreshButtons(live);
     }
 
+    /**
+     * True only when the timeline is known to be VOD. While a live
+     * manifest is still loading, isCurrentMediaItemLive() can be false
+     * on the placeholder timeline, so "!live" alone must not enable
+     * playback-speed changes (the speed would stick once live).
+     */
+    private boolean isConfirmedVod() {
+        if (player == null) return false;
+        Timeline.Window window = currentWindow();
+        return window != null && !window.isLive() && !window.isDynamic
+                && player.getDuration() != C.TIME_UNSET
+                && player.getPlaybackState() != Player.STATE_IDLE;
+    }
+
     private void refreshButtons(boolean live) {
         panelButtons[BTN_PLAY].setText(player.isPlaying() ? "⏸ 一時停止" : "▶ 再生");
         panelButtons[BTN_QUALITY].setText(qualityButtonText());
         panelButtons[BTN_SPEED].setText("速度 " + SPEED_LABELS[speedIndex]);
         panelButtons[BTN_LIVE].setText("● LIVE");
+        boolean vod = isConfirmedVod();
         for (int i = 0; i < panelButtons.length; i++) {
             boolean enabled = i == BTN_PLAY || i == BTN_QUALITY
-                    || (i == BTN_SPEED && !live) || (i == BTN_LIVE && live);
+                    || (i == BTN_SPEED && vod) || (i == BTN_LIVE && live);
             boolean selected = settingsRowFocused && i == selectedButton;
             GradientDrawable bg = new GradientDrawable();
             bg.setCornerRadius(dp(8));
@@ -431,14 +450,10 @@ public class MainActivity extends Activity implements CastServer.Handler {
      */
     private String qualityButtonText() {
         String actual = actualResolutionLabel();
-        if (!qualityUrls.isEmpty()) {
+        if (qualityUrls.size() >= 2) {
             // Plugin quality-map mode: URL switching between named qualities.
-            if (qualityUrls.size() == 1) {
-                if ("abr".equals(currentQuality)) {
-                    return "画質 " + (actual.isEmpty() ? "自動のみ" : actual + "・自動");
-                }
-                return "画質 " + qualityLabel(currentQuality) + "のみ";
-            }
+            // A one-entry map falls through to track cycling in
+            // switchQuality(), so its label must be track-based too.
             if ("abr".equals(currentQuality)) {
                 return "画質 " + (actual.isEmpty() ? "自動" : actual + "・自動");
             }
@@ -620,6 +635,10 @@ public class MainActivity extends Activity implements CastServer.Handler {
         settingsRowFocused = false;
         selectedButton = BTN_PLAY;
         panelMessageText = "";
+        // Clear any sticky error overlay from the previous stream so it
+        // does not linger over the new playback.
+        mainHandler.removeCallbacks(hideOverlay);
+        hideOverlay.run();
         waitingView.setVisibility(View.GONE);
         playerView.setVisibility(View.VISIBLE);
         startPlayback(currentUrl, currentType);
@@ -852,8 +871,9 @@ public class MainActivity extends Activity implements CastServer.Handler {
                 showPanel();
                 break;
             case BTN_SPEED:
-                // VOD only; greyed out and inert during live.
-                if (!player.isCurrentMediaItemLive()) {
+                // Confirmed VOD only; greyed out and inert during live
+                // and while the timeline is still a placeholder.
+                if (isConfirmedVod()) {
                     speedIndex = (speedIndex + 1) % SPEEDS.length;
                     player.setPlaybackSpeed(SPEEDS[speedIndex]);
                 }
